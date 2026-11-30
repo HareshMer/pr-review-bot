@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { DiffSanitizer, SecretMatchSpan } from '../../src/analyzer/rules/sanitizer.js';
 import { ReviewableFile } from '../../src/github/diff-service.js';
 import { ReviewOrchestrator } from '../../src/analyzer/orchestrator.js';
@@ -7,9 +7,14 @@ import { SecretScannerRule } from '../../src/analyzer/rules/secret-scanner.js';
 import { DebugStatementsRule } from '../../src/analyzer/rules/debug-statements.js';
 import { ReviewAggregator } from '../../src/analyzer/aggregator.js';
 import { ReviewPublisher } from '../../src/github/review-publisher.js';
+import { setActionTestEnv } from '../../src/config/env.js';
 
 describe('DiffSanitizer & Pre-Flight Gemini Request Gate', () => {
   const sanitizer = new DiffSanitizer();
+
+  beforeAll(() => {
+    setActionTestEnv({});
+  });
 
   it('should sanitize credentials on added lines while preserving line count, newlines, and hunk headers', () => {
     const originalPatch = `@@ -1,3 +1,5 @@
@@ -134,10 +139,6 @@ d4B5r8P1Q9abcdefghijklmnopqr
       }
     };
 
-    const mockGithubFactory: any = {
-      getInstallationClient: vi.fn().mockResolvedValue(mockOctokit)
-    };
-
     const mockDiffService: any = {
       getDiffFetchResult: vi.fn().mockResolvedValue({
         reviewableFiles: [
@@ -171,7 +172,6 @@ d4B5r8P1Q9abcdefghijklmnopqr
     });
 
     const orchestrator = new ReviewOrchestrator(
-      mockGithubFactory,
       mockDiffService,
       new DiffParser(),
       new SecretScannerRule(),
@@ -182,20 +182,15 @@ d4B5r8P1Q9abcdefghijklmnopqr
       testSanitizer
     );
 
-    const payload: any = {
-      action: 'opened',
-      number: 1,
-      pull_request: {
-        number: 1,
-        title: 'PR with credential',
-        body: 'Clean PR description',
-        head: { sha: 'sha-secret-title-test' }
-      },
-      repository: { name: 'repo', owner: { login: 'org' } },
-      installation: { id: 123 }
-    };
-
-    await orchestrator.handlePullRequest(payload);
+    await orchestrator.reviewTarget({
+      owner: 'org',
+      repo: 'repo',
+      pullNumber: 1,
+      headSha: 'sha-secret-title-test',
+      title: 'PR with credential',
+      body: 'Clean PR description',
+      octokit: mockOctokit
+    });
 
     // 1. Gemini reviewDiff was NEVER called (Fail-closed pre-flight gate blocked dispatch!)
     expect(mockGeminiClient.reviewDiff).not.toHaveBeenCalled();

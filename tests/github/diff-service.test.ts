@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { DiffService } from '../../src/github/diff-service.js';
-import { setTestEnv } from '../../src/config/env.js';
+import { setActionTestEnv } from '../../src/config/env.js';
 
 describe('DiffService (Bounded Pagination & Missing Patch Taxonomy)', () => {
   let diffService: DiffService;
 
   beforeEach(() => {
     diffService = new DiffService();
-    setTestEnv({
+    setActionTestEnv({
       MAX_DIFF_LINES_PER_PR: 100, // Small limit for testing
       MAX_FILE_SIZE_BYTES: 100 // 100 bytes patch limit for testing
     });
@@ -47,7 +47,7 @@ describe('DiffService (Bounded Pagination & Missing Patch Taxonomy)', () => {
   });
 
   it('should stop pagination early when cumulative lines exceed MAX_DIFF_LINES_PER_PR', async () => {
-    setTestEnv({ MAX_DIFF_LINES_PER_PR: 10 });
+    setActionTestEnv({ MAX_DIFF_LINES_PER_PR: 10 });
 
     const page1 = [
       { filename: 'src/small.ts', patch: 'small diff', additions: 5, deletions: 0, changes: 5 },
@@ -208,7 +208,7 @@ describe('DiffService (Bounded Pagination & Missing Patch Taxonomy)', () => {
   });
 
   it('should enforce MAX_FILE_SIZE_BYTES on patch byte length independently from line count', async () => {
-    setTestEnv({
+    setActionTestEnv({
       MAX_FILE_SIZE_BYTES: 20 // 20 bytes patch limit
     });
 

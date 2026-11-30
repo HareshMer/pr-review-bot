@@ -7,20 +7,14 @@ export const logger = pino({
   level: logLevel,
   redact: {
     paths: [
-      'req.headers["x-hub-signature-256"]',
       'req.headers.authorization',
-      'signature',
-      '*.signature',
       'secret',
       '*.secret',
-      'privateKey',
-      '*.privateKey',
       'apiKey',
       '*.apiKey',
       'token',
       '*.token',
-      'GITHUB_PRIVATE_KEY',
-      'GITHUB_WEBHOOK_SECRET',
+      'GITHUB_TOKEN',
       'GEMINI_API_KEY'
     ],
     censor: '[REDACTED]'

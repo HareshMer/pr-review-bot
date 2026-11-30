@@ -1,6 +1,6 @@
 import { Octokit } from '@octokit/rest';
 import { CONSTANTS } from '../config/constants.js';
-import { getEnv } from '../config/env.js';
+import { getActionEnv } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 
 export interface ReviewableFile {
@@ -52,7 +52,7 @@ export class DiffService {
     repo: string,
     pullNumber: number
   ): Promise<DiffFetchResult> {
-    const env = getEnv();
+    const env = getActionEnv();
     logger.debug({ owner, repo, pullNumber }, 'Fetching PR changed files with bounded pagination');
 
     const reviewableFiles: ReviewableFile[] = [];

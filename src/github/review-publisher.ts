@@ -1,7 +1,7 @@
 import { Octokit } from '@octokit/rest';
 import { AggregatedFinding, ReviewAggregationResult } from '../analyzer/aggregator.js';
 import { SkippedFile } from './diff-service.js';
-import { getEnv } from '../config/env.js';
+import { getActionEnv } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 
 interface GitHubReviewComment {
@@ -113,7 +113,7 @@ export class ReviewPublisher {
     result: ReviewAggregationResult,
     options?: ReviewMetadataOptions
   ): Promise<void> {
-    const env = getEnv();
+    const env = getActionEnv();
 
     // 1. Format individual inline comments
     const comments: GitHubReviewComment[] = result.validInlineFindings.map(finding => ({
@@ -371,11 +371,11 @@ export class ReviewPublisher {
     }
 
     if (options?.isAiDegraded) {
-      markdown += `---\n*Automated review powered by Fastify & Octokit (Deterministic Rules Only; Gemini AI Unavailable).*`;
+      markdown += `---\n*Automated review powered by GitHub Actions & Octokit (Deterministic Rules Only; Gemini AI Unavailable).*`;
     } else if (options?.modelUsed) {
-      markdown += `---\n*Automated review powered by Fastify, Octokit & Google Gemini (${options.modelUsed}).*`;
+      markdown += `---\n*Automated review powered by GitHub Actions, Octokit & Google Gemini (${options.modelUsed}).*`;
     } else {
-      markdown += `---\n*Automated review powered by Fastify, Octokit & Google Gemini.*`;
+      markdown += `---\n*Automated review powered by GitHub Actions, Octokit & Google Gemini.*`;
     }
 
     return markdown;
@@ -436,11 +436,11 @@ export class ReviewPublisher {
     }
 
     if (options?.isAiDegraded) {
-      markdown += `*Automated review powered by Fastify & Octokit (Deterministic Rules Only; Gemini AI Unavailable).*`;
+      markdown += `*Automated review powered by GitHub Actions & Octokit (Deterministic Rules Only; Gemini AI Unavailable).*`;
     } else if (options?.modelUsed) {
-      markdown += `*Automated review powered by Fastify, Octokit & Google Gemini (${options.modelUsed}).*`;
+      markdown += `*Automated review powered by GitHub Actions, Octokit & Google Gemini (${options.modelUsed}).*`;
     } else {
-      markdown += `*Automated review powered by Fastify, Octokit & Google Gemini.*`;
+      markdown += `*Automated review powered by GitHub Actions, Octokit & Google Gemini.*`;
     }
 
     return markdown;

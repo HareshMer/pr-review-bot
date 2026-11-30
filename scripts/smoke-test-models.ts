@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { getEnv } from '../src/config/env.js';
+import { getActionEnv } from '../src/config/env.js';
 import { REVIEW_SYSTEM_PROMPT } from '../src/analyzer/llm/prompts.js';
 import { GEMINI_REVIEW_RESPONSE_SCHEMA, ReviewOutputSchema } from '../src/analyzer/llm/schemas.js';
 
@@ -17,7 +17,7 @@ const SYNTHETIC_DIFF = `
 `;
 
 export async function runSmokeTest(): Promise<void> {
-  const env = getEnv();
+  const env = getActionEnv();
   const models = [env.GEMINI_MODEL, ...(env.GEMINI_FALLBACK_MODELS || [])];
   const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
 

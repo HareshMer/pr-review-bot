@@ -1,6 +1,4 @@
 import { Octokit } from '@octokit/rest';
-import { PullRequestWebhookPayload } from '../webhooks/types.js';
-import { GitHubClientFactory } from '../github/octokit.js';
 import { DiffService, DiffFetchResult, ReviewableFile } from '../github/diff-service.js';
 import { DiffParser } from '../github/diff-parser.js';
 import { SecretScannerRule } from './rules/secret-scanner.js';
@@ -26,7 +24,6 @@ export interface ReviewTargetParams {
 
 export class ReviewOrchestrator {
   constructor(
-    private githubFactory: GitHubClientFactory | null,
     private diffService: DiffService,
     private diffParser: DiffParser,
     private secretScanner: SecretScannerRule,
@@ -37,38 +34,6 @@ export class ReviewOrchestrator {
     private diffSanitizer: DiffSanitizer = new DiffSanitizer(),
     private bannedImportsScanner: BannedImportsRule = new BannedImportsRule()
   ) { }
-
-  public async handlePullRequest(payload: PullRequestWebhookPayload): Promise<void> {
-    const { pull_request, repository, installation } = payload;
-    const owner = repository.owner.login;
-    const repo = repository.name;
-    const pullNumber = pull_request.number;
-    const headSha = pull_request.head.sha;
-
-    if (!installation?.id) {
-      throw new Error('Cannot process PR without installation ID');
-    }
-
-    if (!this.githubFactory) {
-      throw new Error('GitHubClientFactory is required for webhook handlePullRequest');
-    }
-
-    logger.info({ owner, repo, pullNumber, headSha }, 'Orchestrating PR review from webhook');
-
-    // 1. Authenticate Octokit client
-    const octokit = await this.githubFactory.getInstallationClient(installation.id);
-
-    // 2. Delegate to reviewTarget
-    await this.reviewTarget({
-      owner,
-      repo,
-      pullNumber,
-      headSha,
-      title: pull_request.title,
-      body: pull_request.body,
-      octokit
-    });
-  }
 
   public async reviewTarget(params: ReviewTargetParams): Promise<void> {
     const { owner, repo, pullNumber, title, body, octokit } = params;

@@ -6,11 +6,11 @@ import { DebugStatementsRule } from '../../src/analyzer/rules/debug-statements.j
 import { ReviewAggregator } from '../../src/analyzer/aggregator.js';
 import { ReviewPublisher } from '../../src/github/review-publisher.js';
 import { GeminiReviewError } from '../../src/analyzer/llm/client.js';
-import { setTestEnv } from '../../src/config/env.js';
+import { setActionTestEnv } from '../../src/config/env.js';
 
 describe('ReviewOrchestrator Integration Test', () => {
   beforeAll(() => {
-    setTestEnv({
+    setActionTestEnv({
       REVIEW_EVENT_VERDICT: 'COMMENT'
     });
   });
@@ -73,7 +73,6 @@ describe('ReviewOrchestrator Integration Test', () => {
     const publisher = new ReviewPublisher();
 
     const orchestrator = new ReviewOrchestrator(
-      mockGithubFactory,
       mockDiffService,
       diffParser,
       secretScanner,
@@ -99,7 +98,15 @@ describe('ReviewOrchestrator Integration Test', () => {
       installation: { id: 12345 }
     };
 
-    await orchestrator.handlePullRequest(payload);
+    await orchestrator.reviewTarget({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      pullNumber: payload.pull_request.number,
+      headSha: payload.pull_request.head.sha,
+      title: payload.pull_request.title,
+      body: payload.pull_request.body,
+      octokit: mockOctokit
+    });
 
     // Verify Octokit createReview was called with exact arguments
     expect(mockCreateReview).toHaveBeenCalledTimes(1);
@@ -158,7 +165,6 @@ describe('ReviewOrchestrator Integration Test', () => {
     vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(true);
 
     const orchestrator = new ReviewOrchestrator(
-      mockGithubFactory,
       mockDiffService,
       new DiffParser(),
       new SecretScannerRule(),
@@ -181,7 +187,15 @@ describe('ReviewOrchestrator Integration Test', () => {
       installation: { id: 12345 }
     };
 
-    await orchestrator.handlePullRequest(payload);
+    await orchestrator.reviewTarget({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      pullNumber: payload.pull_request.number,
+      headSha: payload.pull_request.head.sha,
+      title: payload.pull_request.title,
+      body: payload.pull_request.body,
+      octokit: mockOctokit
+    });
 
     expect(publisher.hasReviewForCommit).toHaveBeenCalledWith(
       mockOctokit,
@@ -243,7 +257,6 @@ describe('ReviewOrchestrator Integration Test', () => {
     const publishSpy = vi.spyOn(publisher, 'publishReview');
 
     const orchestrator = new ReviewOrchestrator(
-      mockGithubFactory,
       mockDiffService,
       new DiffParser(),
       new SecretScannerRule(),
@@ -266,7 +279,15 @@ describe('ReviewOrchestrator Integration Test', () => {
       installation: { id: 12345 }
     };
 
-    await orchestrator.handlePullRequest(payload);
+    await orchestrator.reviewTarget({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      pullNumber: payload.pull_request.number,
+      headSha: payload.pull_request.head.sha,
+      title: payload.pull_request.title,
+      body: payload.pull_request.body,
+      octokit: mockOctokit
+    });
 
     // AI analysis ran on sha-v1, but publish was aborted because head advanced to sha-v2-newer
     expect(mockGeminiClient.reviewDiff).toHaveBeenCalled();
@@ -322,7 +343,6 @@ describe('ReviewOrchestrator Integration Test', () => {
     vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(false);
 
     const orchestrator = new ReviewOrchestrator(
-      mockGithubFactory,
       mockDiffService,
       new DiffParser(),
       new SecretScannerRule(),
@@ -345,7 +365,15 @@ describe('ReviewOrchestrator Integration Test', () => {
       installation: { id: 9999 }
     };
 
-    await orchestrator.handlePullRequest(payload);
+    await orchestrator.reviewTarget({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      pullNumber: payload.pull_request.number,
+      headSha: payload.pull_request.head.sha,
+      title: payload.pull_request.title,
+      body: payload.pull_request.body,
+      octokit: mockOctokit
+    });
 
     // 1. Verify Gemini received SANITIZED diff (raw AWS key was redacted in prompt)
     expect(receivedPatchText).not.toContain('AKIA1234567890ABCDEF');
@@ -417,7 +445,6 @@ describe('ReviewOrchestrator Integration Test', () => {
       vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(false);
 
       const orchestrator = new ReviewOrchestrator(
-        mockGithubFactory,
         mockDiffService,
         new DiffParser(),
         new SecretScannerRule(),
@@ -440,7 +467,15 @@ describe('ReviewOrchestrator Integration Test', () => {
         installation: { id: 1 }
       };
 
-      await orchestrator.handlePullRequest(payload);
+      await orchestrator.reviewTarget({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      pullNumber: payload.pull_request.number,
+      headSha: payload.pull_request.head.sha,
+      title: payload.pull_request.title,
+      body: payload.pull_request.body,
+      octokit: mockOctokit
+    });
 
       // Verify review was published despite Gemini failure
       expect(mockCreateReview).toHaveBeenCalledTimes(1);
@@ -453,7 +488,7 @@ describe('ReviewOrchestrator Integration Test', () => {
     });
 
     it('should strictly enforce REQUEST_CHANGES when critical secret exists even if Gemini review fails', async () => {
-      setTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' }); // Configured to APPROVE by default
+      setActionTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' }); // Configured to APPROVE by default
 
       const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 102 } });
       const mockOctokit: any = {
@@ -493,7 +528,6 @@ describe('ReviewOrchestrator Integration Test', () => {
       vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(false);
 
       const orchestrator = new ReviewOrchestrator(
-        mockGithubFactory,
         mockDiffService,
         new DiffParser(),
         new SecretScannerRule(),
@@ -515,7 +549,15 @@ describe('ReviewOrchestrator Integration Test', () => {
         installation: { id: 1 }
       };
 
-      await orchestrator.handlePullRequest(payload);
+      await orchestrator.reviewTarget({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      pullNumber: payload.pull_request.number,
+      headSha: payload.pull_request.head.sha,
+      title: payload.pull_request.title,
+      body: payload.pull_request.body,
+      octokit: mockOctokit
+    });
 
       expect(mockCreateReview).toHaveBeenCalledTimes(1);
       // Even though REVIEW_EVENT_VERDICT was 'APPROVE', critical secret forces REQUEST_CHANGES
@@ -523,7 +565,7 @@ describe('ReviewOrchestrator Integration Test', () => {
     });
 
     it('should strictly downgrade APPROVE to COMMENT when clean PR Gemini review fails', async () => {
-      setTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' });
+      setActionTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' });
 
       const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 103 } });
       const mockOctokit: any = {
@@ -563,7 +605,6 @@ describe('ReviewOrchestrator Integration Test', () => {
       vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(false);
 
       const orchestrator = new ReviewOrchestrator(
-        mockGithubFactory,
         mockDiffService,
         new DiffParser(),
         new SecretScannerRule(),
@@ -585,7 +626,15 @@ describe('ReviewOrchestrator Integration Test', () => {
         installation: { id: 1 }
       };
 
-      await orchestrator.handlePullRequest(payload);
+      await orchestrator.reviewTarget({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      pullNumber: payload.pull_request.number,
+      headSha: payload.pull_request.head.sha,
+      title: payload.pull_request.title,
+      body: payload.pull_request.body,
+      octokit: mockOctokit
+    });
 
       expect(mockCreateReview).toHaveBeenCalledTimes(1);
       // Because AI was unavailable, APPROVE must NEVER be issued; downgraded to COMMENT
@@ -618,7 +667,6 @@ describe('ReviewOrchestrator Integration Test', () => {
       vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(false);
 
       const orchestrator = new ReviewOrchestrator(
-        mockGithubFactory,
         mockDiffService,
         new DiffParser(),
         new SecretScannerRule(),
@@ -636,7 +684,15 @@ describe('ReviewOrchestrator Integration Test', () => {
         installation: { id: 1 }
       };
 
-      await expect(orchestrator.handlePullRequest(payload)).rejects.toThrow(TypeError);
+      await expect(orchestrator.reviewTarget({
+        owner: payload.repository.owner.login,
+        repo: payload.repository.name,
+        pullNumber: payload.pull_request.number,
+        headSha: payload.pull_request.head.sha,
+        title: payload.pull_request.title,
+        body: payload.pull_request.body,
+        octokit: { rest: { pulls: { createReview: vi.fn() } } } as any
+      })).rejects.toThrow(TypeError);
     });
   });
 });

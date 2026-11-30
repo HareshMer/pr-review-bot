@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { CONSTANTS } from '../../config/constants.js';
-import { getEnv } from '../../config/env.js';
+import { getActionEnv } from '../../config/env.js';
 import { logger } from '../../utils/logger.js';
 import { REVIEW_SYSTEM_PROMPT, buildReviewUserPrompt } from './prompts.js';
 import {
@@ -57,7 +57,7 @@ export class GeminiReviewClient {
   private ai: GoogleGenAI;
 
   constructor(aiClient?: GoogleGenAI) {
-    const env = getEnv();
+    const env = getActionEnv();
     this.ai = aiClient || new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
   }
 
@@ -77,7 +77,7 @@ export class GeminiReviewClient {
     prDescription: string | null,
     patchText: string
   ): Promise < ReviewExecutionResult > {
-      const env = getEnv();
+      const env = getActionEnv();
       const prompt = buildReviewUserPrompt(prTitle, prDescription, patchText);
 
       const tokenBudget = estimateDiffTokens(patchText);

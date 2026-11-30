@@ -1,14 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ReviewPublisher } from '../../src/github/review-publisher.js';
 import { ReviewAggregationResult } from '../../src/analyzer/aggregator.js';
-import { setTestEnv } from '../../src/config/env.js';
+import { setActionTestEnv } from '../../src/config/env.js';
 
 describe('ReviewPublisher (Idempotency & Targeted 422 Fallback)', () => {
   let publisher: ReviewPublisher;
 
   beforeEach(() => {
     publisher = new ReviewPublisher();
-    setTestEnv({ REVIEW_EVENT_VERDICT: 'COMMENT' });
+    setActionTestEnv({ REVIEW_EVENT_VERDICT: 'COMMENT' });
   });
 
   const sampleResult: ReviewAggregationResult = {
@@ -498,7 +498,7 @@ describe('ReviewPublisher (Idempotency & Targeted 422 Fallback)', () => {
     });
 
     it('should downgrade APPROVE to COMMENT when isAiDegraded is true', async () => {
-      setTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' });
+      setActionTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' });
       const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 303 } });
       const mockOctokit: any = { rest: { pulls: { createReview: mockCreateReview } } };
 
@@ -511,7 +511,7 @@ describe('ReviewPublisher (Idempotency & Targeted 422 Fallback)', () => {
     });
 
     it('should strictly enforce REQUEST_CHANGES when critical finding exists even if isAiDegraded is true', async () => {
-      setTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' });
+      setActionTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' });
       const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 304 } });
       const mockOctokit: any = { rest: { pulls: { createReview: mockCreateReview } } };
 

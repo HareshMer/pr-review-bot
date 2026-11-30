@@ -84,7 +84,6 @@ export async function runAction(): Promise<void> {
   const publisher = new ReviewPublisher();
 
   const orchestrator = new ReviewOrchestrator(
-    null,
     diffService,
     diffParser,
     secretScanner,

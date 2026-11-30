@@ -4,12 +4,12 @@ import {
   GeminiReviewError,
   estimateDiffTokens
 } from '../../src/analyzer/llm/client.js';
-import { setTestEnv } from '../../src/config/env.js';
+import { setActionTestEnv } from '../../src/config/env.js';
 
 describe('GeminiReviewClient Reliability & Security Suite', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    setTestEnv({
+    setActionTestEnv({
       GEMINI_TIMEOUT_MS: 5000,
       GEMINI_TOTAL_TIMEOUT_MS: 15000,
       GEMINI_MAX_RETRIES: 2
@@ -152,7 +152,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
   });
 
   it('should abort request and throw TIMEOUT when request exceeds attempt timeout', async () => {
-    setTestEnv({
+    setActionTestEnv({
       GEMINI_TIMEOUT_MS: 50, // 50ms timeout
       GEMINI_MAX_RETRIES: 0
     });
@@ -228,7 +228,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
   });
 
   it('should enforce bounded total execution deadline across retries', async () => {
-    setTestEnv({
+    setActionTestEnv({
       GEMINI_TIMEOUT_MS: 400,
       GEMINI_TOTAL_TIMEOUT_MS: 300, // Total deadline shorter than retries would take
       GEMINI_MAX_RETRIES: 5
@@ -250,7 +250,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
   });
 
   it('should abort immediately if Retry-After exceeds remaining total execution deadline', async () => {
-    setTestEnv({
+    setActionTestEnv({
       GEMINI_TIMEOUT_MS: 1000,
       GEMINI_TOTAL_TIMEOUT_MS: 3000, // 3 seconds deadline
       GEMINI_MAX_RETRIES: 2
@@ -273,7 +273,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
   });
 
   it('should throw MAX_RETRIES_EXCEEDED when all retries are exhausted and never exceed configured maxRetries', async () => {
-    setTestEnv({
+    setActionTestEnv({
       GEMINI_TIMEOUT_MS: 500,
       GEMINI_TOTAL_TIMEOUT_MS: 10000,
       GEMINI_MAX_RETRIES: 2, // Max 2 retries (3 total attempts: 0, 1, 2)
@@ -300,7 +300,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
 
   describe('Multi-Model Failover Suite', () => {
     it('should fail over to secondary model when primary exhausts retries with 503', async () => {
-      setTestEnv({
+      setActionTestEnv({
         GEMINI_MODEL: 'gemini-3.8-flash',
         GEMINI_FALLBACK_MODELS: ['gemini-3.6-flash'],
         GEMINI_MAX_RETRIES: 1, // 1 retry per model (2 attempts per model)
@@ -344,7 +344,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
     });
 
     it('should fail over across primary and secondary to tertiary model when both fail', async () => {
-      setTestEnv({
+      setActionTestEnv({
         GEMINI_MODEL: 'gemini-3.8-flash',
         GEMINI_FALLBACK_MODELS: ['gemini-3.6-flash', 'gemini-3.5-flash-lite'],
         GEMINI_MAX_RETRIES: 0, // 0 retries = 1 attempt per model
@@ -382,7 +382,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
     });
 
     it('should fail fast on HTTP 401 Unauthorized without attempting fallback models', async () => {
-      setTestEnv({
+      setActionTestEnv({
         GEMINI_MODEL: 'gemini-3.8-flash',
         GEMINI_FALLBACK_MODELS: ['gemini-3.6-flash'],
         GEMINI_MAX_RETRIES: 2
@@ -405,7 +405,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
     });
 
     it('should fail fast on HTTP 404 Model Not Found without attempting fallback models', async () => {
-      setTestEnv({
+      setActionTestEnv({
         GEMINI_MODEL: 'invalid-model',
         GEMINI_FALLBACK_MODELS: ['gemini-3.6-flash'],
         GEMINI_MAX_RETRIES: 2
@@ -427,7 +427,7 @@ describe('GeminiReviewClient Reliability & Security Suite', () => {
     });
 
     it('should strictly enforce shared 120s deadline across model failover', async () => {
-      setTestEnv({
+      setActionTestEnv({
         GEMINI_MODEL: 'gemini-3.8-flash',
         GEMINI_FALLBACK_MODELS: ['gemini-3.6-flash'],
         GEMINI_TIMEOUT_MS: 500,
