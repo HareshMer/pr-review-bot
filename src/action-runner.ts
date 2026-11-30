@@ -97,7 +97,7 @@ export async function runAction(): Promise<void> {
   );
 
   // 5. Run review
-  await orchestrator.reviewTarget({
+  const reviewResult = await orchestrator.reviewTarget({
     owner,
     repo,
     pullNumber,
@@ -107,7 +107,16 @@ export async function runAction(): Promise<void> {
     octokit
   });
 
-  logger.info({ owner, repo, pullNumber, headSha }, '✅ GitHub Actions PR review completed successfully');
+  logger.info({ owner, repo, pullNumber, headSha, reviewResult }, '✅ GitHub Actions PR review completed successfully');
+
+  // If FAIL_ON_CHANGES_REQUESTED is enabled and verdict is REQUEST_CHANGES, fail check run to block merge under branch protection
+  if (env.FAIL_ON_CHANGES_REQUESTED && reviewResult?.verdict === 'REQUEST_CHANGES') {
+    logger.error(
+      { verdict: reviewResult.verdict },
+      '🛑 Review verdict is REQUEST_CHANGES. Failing action check run to enforce branch protection on required checks.'
+    );
+    throw new Error('PR review failed with REQUEST_CHANGES verdict (branch protection check failure)');
+  }
 }
 
 // Auto-run if executed directly via CLI

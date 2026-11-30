@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Finding } from './rules/secret-scanner.js';
 import { ReviewFinding } from './llm/schemas.js';
 import { DiffBoundaryMap, DiffParser } from '../github/diff-parser.js';
@@ -5,6 +6,7 @@ import { CONSTANTS } from '../config/constants.js';
 import { logger } from '../utils/logger.js';
 
 export interface AggregatedFinding {
+  fingerprint?: string;
   path: string;
   line: number;
   severity: 'CRITICAL' | 'WARNING' | 'SUGGESTION';
@@ -15,6 +17,19 @@ export interface AggregatedFinding {
   confidence?: number;
   source: 'RULE' | 'AI';
   ruleId?: string;
+  isRegression?: boolean;
+  previousThreadId?: string;
+}
+
+export function computeFindingFingerprint(finding: {
+  path: string;
+  category: string;
+  title: string;
+  ruleId?: string;
+}): string {
+  const normTitle = finding.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const key = `${finding.path}:${finding.category}:${finding.ruleId || normTitle}`;
+  return crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
 
 export interface ReviewAggregationResult {
@@ -36,6 +51,7 @@ export class ReviewAggregator {
     for (const rf of ruleFindings) {
       combined.push({
         ...rf,
+        fingerprint: computeFindingFingerprint(rf),
         confidence: 1.0
       });
     }
@@ -51,7 +67,12 @@ export class ReviewAggregator {
         message: af.message,
         suggestion: af.suggestion,
         confidence: af.confidence,
-        source: 'AI'
+        source: 'AI',
+        fingerprint: computeFindingFingerprint({
+          path: af.path,
+          category: af.category,
+          title: af.title
+        })
       });
     }
 

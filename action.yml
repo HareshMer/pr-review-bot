@@ -22,6 +22,10 @@ inputs:
     description: "Default review verdict event (COMMENT, REQUEST_CHANGES, APPROVE)."
     required: false
     default: "COMMENT"
+  fail_on_changes_requested:
+    description: "Fail the check run if the review requests changes, enforcing branch protection required checks."
+    required: false
+    default: "true"
 
 runs:
   using: "composite"
@@ -43,5 +47,6 @@ runs:
         GEMINI_MODEL: ${{ inputs.gemini_model }}
         GEMINI_FALLBACK_MODELS: ${{ inputs.gemini_fallback_models }}
         REVIEW_EVENT_VERDICT: ${{ inputs.review_verdict }}
+        FAIL_ON_CHANGES_REQUESTED: ${{ inputs.fail_on_changes_requested }}
       run: npx --prefix ${{ github.action_path }} tsx ${{ github.action_path }}/src/action-runner.ts
 

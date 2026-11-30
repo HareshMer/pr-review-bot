@@ -3,7 +3,7 @@ import { ReviewOrchestrator } from '../../src/analyzer/orchestrator.js';
 import { DiffParser } from '../../src/github/diff-parser.js';
 import { SecretScannerRule } from '../../src/analyzer/rules/secret-scanner.js';
 import { DebugStatementsRule } from '../../src/analyzer/rules/debug-statements.js';
-import { ReviewAggregator } from '../../src/analyzer/aggregator.js';
+import { ReviewAggregator, computeFindingFingerprint } from '../../src/analyzer/aggregator.js';
 import { ReviewPublisher } from '../../src/github/review-publisher.js';
 import { GeminiReviewError } from '../../src/analyzer/llm/client.js';
 import { setTestEnv } from '../../src/config/env.js';
@@ -637,6 +637,263 @@ describe('ReviewOrchestrator Integration Test', () => {
       };
 
       await expect(orchestrator.handlePullRequest(payload)).rejects.toThrow(TypeError);
+    });
+  });
+
+  describe('Advanced Review Management (Resolution, Regressions & Single Summary)', () => {
+    it('should resolve an open bot thread with code changes when developer fixes the bug and update summary comment', async () => {
+      const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 1 } });
+      const mockGraphql = vi.fn();
+      const mockCreateComment = vi.fn().mockResolvedValue({ data: { id: 999 } });
+      const mockUpdateComment = vi.fn().mockResolvedValue({});
+      const mockListComments = vi.fn().mockResolvedValue({
+        data: [
+          { id: 888, body: '<!-- ai-pr-review-overall-summary -->\n## Previous Summary' }
+        ]
+      });
+
+      // Thread query returns an existing open bot thread for an issue that was in auth.ts
+      mockGraphql.mockImplementation((query: string, vars: any) => {
+        if (query.includes('GetReviewThreads')) {
+          return Promise.resolve({
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      id: 'THREAD_OPEN_1',
+                      isResolved: false,
+                      isOutdated: false,
+                      path: 'src/auth.ts',
+                      line: 5,
+                      comments: {
+                        nodes: [
+                          {
+                            id: 'COMMENT_OPEN_1',
+                            databaseId: 1001,
+                            body: '<!-- ai-pr-finding-id: old-fixed-fingerprint -->\n🚨 **CRITICAL** [SECURITY]: **API Secret Leaked**',
+                            author: { login: 'ai-pr-reviewer[bot]' },
+                            createdAt: '2026-11-26T00:00:00Z'
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          });
+        }
+        // Reply or resolve mutations
+        return Promise.resolve({});
+      });
+
+      const mockOctokit: any = {
+        rest: {
+          pulls: {
+            createReview: mockCreateReview
+          },
+          issues: {
+            listComments: mockListComments,
+            updateComment: mockUpdateComment,
+            createComment: mockCreateComment
+          }
+        },
+        graphql: mockGraphql
+      };
+
+      const mockDiffService: any = {
+        getReviewableFiles: vi.fn().mockResolvedValue([
+          {
+            filename: 'src/auth.ts',
+            patch: '@@ -5,2 +5,2 @@\n-const secret = "leaked-token";\n+const secret = process.env.TOKEN;',
+            additions: 1,
+            deletions: 1,
+            changes: 2
+          }
+        ])
+      };
+
+      // In this new commit, code is clean - no security or debug findings
+      const mockGeminiClient: any = {
+        reviewDiff: vi.fn().mockResolvedValue({
+          summary: 'The code is now clean and secure.',
+          findings: []
+        })
+      };
+
+      const publisher = new ReviewPublisher();
+      vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(false);
+
+      const orchestrator = new ReviewOrchestrator(
+        null,
+        mockDiffService,
+        new DiffParser(),
+        new SecretScannerRule(),
+        new DebugStatementsRule(),
+        mockGeminiClient,
+        new ReviewAggregator(),
+        publisher
+      );
+
+      await orchestrator.reviewTarget({
+        owner: 'test-org',
+        repo: 'test-repo',
+        pullNumber: 55,
+        headSha: 'fixed-sha-12345',
+        title: 'Fix leaked credential',
+        body: 'Removed hardcoded secret',
+        octokit: mockOctokit
+      });
+
+      // 1. Verify thread was resolved via GraphQL
+      expect(mockGraphql).toHaveBeenCalled();
+      const replyCall = mockGraphql.mock.calls.find((call: any[]) => call[0].includes('AddReviewThreadReply'));
+      expect(replyCall).toBeDefined();
+      expect(replyCall![1].threadId).toBe('THREAD_OPEN_1');
+      expect(replyCall![1].body).toContain('✅ **Issue Resolved**');
+      expect(replyCall![1].body).toContain('-const secret = "leaked-token";');
+      expect(replyCall![1].body).toContain('+const secret = process.env.TOKEN;');
+
+      const resolveCall = mockGraphql.mock.calls.find((call: any[]) => call[0].includes('ResolveReviewThread'));
+      expect(resolveCall).toBeDefined();
+      expect(resolveCall![1].threadId).toBe('THREAD_OPEN_1');
+
+      // 2. Verify single summary comment was updated
+      expect(mockUpdateComment).toHaveBeenCalledTimes(1);
+      expect(mockUpdateComment.mock.calls[0][0].comment_id).toBe(888);
+      expect(mockUpdateComment.mock.calls[0][0].body).toContain('**Resolved Issues**: 1 ✅');
+      expect(mockUpdateComment.mock.calls[0][0].body).toContain('API Secret Leaked');
+    });
+
+    it('should detect bug regression, post new inline comment with alert, and leave old resolved thread intact', async () => {
+      const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 1 } });
+      const mockGraphql = vi.fn();
+      const mockUpdateComment = vi.fn().mockResolvedValue({});
+      const mockListComments = vi.fn().mockResolvedValue({
+        data: [
+          { id: 888, body: '<!-- ai-pr-review-overall-summary -->\n## Previous Summary' }
+        ]
+      });
+
+      // Compute the deterministic fingerprint that SecretScannerRule will produce for AWS key in src/auth.ts
+      const secretFingerprint = computeFindingFingerprint({
+        path: 'src/auth.ts',
+        category: 'SECURITY',
+        ruleId: 'secret-aws-access-key',
+        title: 'Exposed Credential: AWS Access Key ID'
+      });
+
+      // Thread query returns an ALREADY RESOLVED thread matching that exact fingerprint
+      mockGraphql.mockImplementation((query: string, vars: any) => {
+        if (query.includes('GetReviewThreads')) {
+          return Promise.resolve({
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      id: 'OLD_RESOLVED_THREAD_9',
+                      isResolved: true,
+                      isOutdated: false,
+                      path: 'src/auth.ts',
+                      line: 2,
+                      comments: {
+                        nodes: [
+                          {
+                            id: 'COMMENT_OLD',
+                            databaseId: 9001,
+                            body: `<!-- ai-pr-finding-id: ${secretFingerprint} -->\n🚨 **CRITICAL** [SECURITY]: **Exposed Credential: AWS Access Key ID**`,
+                            author: { login: 'ai-pr-reviewer[bot]' },
+                            createdAt: '2026-11-25T00:00:00Z'
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          });
+        }
+        return Promise.resolve({});
+      });
+
+      const mockOctokit: any = {
+        rest: {
+          pulls: {
+            createReview: mockCreateReview
+          },
+          issues: {
+            listComments: mockListComments,
+            updateComment: mockUpdateComment,
+            createComment: vi.fn()
+          }
+        },
+        graphql: mockGraphql
+      };
+
+      const mockDiffService: any = {
+        getReviewableFiles: vi.fn().mockResolvedValue([
+          {
+            filename: 'src/auth.ts',
+            patch: '@@ -1,2 +1,3 @@\n import { db } from "./db";\n+const key = "AKIA1234567890ABCDEF";\n export function auth() {}',
+            additions: 1,
+            deletions: 0,
+            changes: 1
+          }
+        ])
+      };
+
+      const mockGeminiClient: any = {
+        reviewDiff: vi.fn().mockResolvedValue({
+          summary: 'Reviewing code.',
+          findings: []
+        })
+      };
+
+      const publisher = new ReviewPublisher();
+      vi.spyOn(publisher, 'hasReviewForCommit').mockResolvedValue(false);
+
+      const orchestrator = new ReviewOrchestrator(
+        null,
+        mockDiffService,
+        new DiffParser(),
+        new SecretScannerRule(),
+        new DebugStatementsRule(),
+        mockGeminiClient,
+        new ReviewAggregator(),
+        publisher
+      );
+
+      await orchestrator.reviewTarget({
+        owner: 'test-org',
+        repo: 'test-repo',
+        pullNumber: 60,
+        headSha: 'reintroduced-bug-sha',
+        title: 'Reintroduced credential by mistake',
+        body: 'Accidentally brought back AWS key',
+        octokit: mockOctokit
+      });
+
+      // 1. Verify old resolved thread was NOT unresolved or deleted
+      const resolveCall = mockGraphql.mock.calls.find((call: any[]) => call[0].includes('ResolveReviewThread'));
+      expect(resolveCall).toBeUndefined(); // Did not resolve again
+
+      // 2. Verify new inline comment was submitted with REGRESSION alert
+      expect(mockCreateReview).toHaveBeenCalledTimes(1);
+      const reviewArgs = mockCreateReview.mock.calls[0][0];
+      expect(reviewArgs.comments).toHaveLength(1);
+      expect(reviewArgs.comments[0].body).toContain('REGRESSION ALERT');
+      expect(reviewArgs.comments[0].body).toContain('Exposed Credential: AWS Access Key ID');
+
+      // 3. Verify overall summary includes regression indicator
+      expect(mockUpdateComment).toHaveBeenCalledTimes(1);
+      expect(mockUpdateComment.mock.calls[0][0].body).toContain('Regression Alert');
+      expect(mockUpdateComment.mock.calls[0][0].body).toContain('**Regressions**: 1 🔄🚨');
+      expect(mockUpdateComment.mock.calls[0][0].body).toContain('🔄 **REGRESSION**');
     });
   });
 });

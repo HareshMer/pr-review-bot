@@ -44,12 +44,16 @@ jobs:
 | `gemini_model` | Primary model for semantic code review. | `gemini-3.8-flash` | No |
 | `gemini_fallback_models` | Comma-separated fallback models on transient errors. | `gemini-3.6-flash,gemini-3.5-flash-lite` | No |
 | `review_verdict` | Review event verdict (`COMMENT`, `REQUEST_CHANGES`, `APPROVE`). | `COMMENT` | No |
+| `fail_on_changes_requested` | Fail check run if review requests changes, enforcing branch protection. | `true` | No |
 | `github_token` | GitHub token for posting review comments. | `${{ github.token }}` | No |
 
 ---
 
 ## 🛡️ Key Features
 
+- **Strict Verdict Precedence**: Automatically sets `REQUEST_CHANGES` on both `CRITICAL` and medium-severity (`WARNING`) findings to guard code quality.
+- **Smart Report Generation**: Updates a single persistent PR summary comment without spamming duplicate reviews. A new review report is generated only when adding inline comments or when the verdict changes.
+- **Branch Protection Enforcement**: Blocks PR merging when required status checks fail or changes are requested. Configure directly with `npm run setup:branch-protection`.
 - **Reusable GitHub Action**: Zero server hosting or webhook infrastructure required.
 - **Diff Boundary Enforcement**: Comments are strictly bound to changed diff hunks using `parse-diff` to eliminate GitHub `422 Unprocessable Entity` errors.
 - **Deterministic Rule Engine**: Instant zero-cost scans for leaked AWS keys, GitHub tokens, Slack webhooks, private keys, and debug statements.
@@ -57,6 +61,22 @@ jobs:
 - **Graceful Degradation**: Automatically falls back to deterministic rule findings if all AI models are unreachable.
 - **Actionable Inline Comments**: Adds GitHub one-click code replacement suggestion blocks (```` ```suggestion ````).
 - **Executive Summary Table**: Compiles findings into an overview table with severity badges (`🚨 CRITICAL`, `⚠️ WARNING`, `💡 SUGGESTION`).
+
+---
+
+## 🔒 Branch Protection Setup
+
+To prevent merging PRs when required checks fail or changes are requested:
+
+1. **Automatic Script**: Run the included setup tool:
+   ```bash
+   GITHUB_TOKEN=ghp_xxx GITHUB_REPOSITORY=owner/repo npm run setup:branch-protection
+   ```
+2. **GitHub Repository Settings**:
+   - Navigate to **Settings** → **Branches** → **Branch protection rules** on `main`.
+   - Enable **Require a pull request before merging** and **Dismiss stale pull request approvals when new commits are pushed**.
+   - Enable **Require status checks to pass before merging** and check **AI PR Review** / **review**.
+   - Enable **Do not allow bypassing the above settings (Enforce for Administrators)**.
 
 ---
 

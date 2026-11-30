@@ -12,7 +12,8 @@
     "dev:tunnel": "tsx scripts/dev-tunnel.ts",
     "test": "vitest run",
     "test:smoke": "tsx scripts/smoke-test-models.ts",
-    "action:review": "tsx src/action-runner.ts"
+    "action:review": "tsx src/action-runner.ts",
+    "setup:branch-protection": "tsx scripts/setup-branch-protection.ts"
   },
   "keywords": [
     "github-app",

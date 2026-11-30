@@ -72,7 +72,7 @@ describe('GitHub Actions Runner (runAction)', () => {
 
     const reviewSpy = vi
       .spyOn(ReviewOrchestrator.prototype, 'reviewTarget')
-      .mockResolvedValue();
+      .mockResolvedValue(null);
 
     await runAction();
 
@@ -106,7 +106,7 @@ describe('GitHub Actions Runner (runAction)', () => {
 
     const reviewSpy = vi
       .spyOn(ReviewOrchestrator.prototype, 'reviewTarget')
-      .mockResolvedValue();
+      .mockResolvedValue(null);
 
     await runAction();
 
@@ -115,6 +115,66 @@ describe('GitHub Actions Runner (runAction)', () => {
     expect(callArgs.owner).toBe('test-org');
     expect(callArgs.repo).toBe('test-repo');
     expect(callArgs.pullNumber).toBe(77);
+  });
+
+  it('should fail check run when FAIL_ON_CHANGES_REQUESTED is true and verdict is REQUEST_CHANGES', async () => {
+    setActionTestEnv({
+      FAIL_ON_CHANGES_REQUESTED: true
+    });
+
+    const mockPrEvent = {
+      action: 'opened',
+      pull_request: {
+        number: 101,
+        title: 'PR with issues',
+        head: { sha: 'sha-issues' }
+      },
+      repository: {
+        name: 'test-repo',
+        owner: { login: 'test-org' }
+      }
+    };
+
+    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify(mockPrEvent));
+
+    vi.spyOn(ReviewOrchestrator.prototype, 'reviewTarget').mockResolvedValue({
+      published: true,
+      verdict: 'REQUEST_CHANGES',
+      commentsCount: 2
+    });
+
+    await expect(runAction()).rejects.toThrow('PR review failed with REQUEST_CHANGES verdict');
+  });
+
+  it('should pass check run when FAIL_ON_CHANGES_REQUESTED is false even if verdict is REQUEST_CHANGES', async () => {
+    setActionTestEnv({
+      FAIL_ON_CHANGES_REQUESTED: false
+    });
+
+    const mockPrEvent = {
+      action: 'opened',
+      pull_request: {
+        number: 101,
+        title: 'PR with issues',
+        head: { sha: 'sha-issues' }
+      },
+      repository: {
+        name: 'test-repo',
+        owner: { login: 'test-org' }
+      }
+    };
+
+    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify(mockPrEvent));
+
+    vi.spyOn(ReviewOrchestrator.prototype, 'reviewTarget').mockResolvedValue({
+      published: true,
+      verdict: 'REQUEST_CHANGES',
+      commentsCount: 2
+    });
+
+    await expect(runAction()).resolves.toBeUndefined();
   });
 });
 

@@ -53,6 +53,14 @@ export const EnvSchema = z.object({
 
   // Review Behaviour
   REVIEW_EVENT_VERDICT: z.enum(['COMMENT', 'REQUEST_CHANGES', 'APPROVE']).default(CONSTANTS.DEFAULT_REVIEW_VERDICT),
+  FAIL_ON_CHANGES_REQUESTED: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform(val => {
+      if (typeof val === 'boolean') return val;
+      return val === 'true' || val === '1';
+    })
+    .default(false),
   MAX_DIFF_LINES_PER_PR: z.coerce.number().default(CONSTANTS.MAX_DIFF_LINES_PER_PR),
   MAX_FILE_SIZE_BYTES: z.coerce.number().default(CONSTANTS.MAX_FILE_SIZE_BYTES),
 
@@ -93,6 +101,14 @@ export const ActionEnvSchema = z.object({
 
   // Review Behaviour
   REVIEW_EVENT_VERDICT: z.enum(['COMMENT', 'REQUEST_CHANGES', 'APPROVE']).default(CONSTANTS.DEFAULT_REVIEW_VERDICT),
+  FAIL_ON_CHANGES_REQUESTED: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform(val => {
+      if (typeof val === 'boolean') return val;
+      return val === 'true' || val === '1';
+    })
+    .default(false),
   MAX_DIFF_LINES_PER_PR: z.coerce.number().default(CONSTANTS.MAX_DIFF_LINES_PER_PR),
   MAX_FILE_SIZE_BYTES: z.coerce.number().default(CONSTANTS.MAX_FILE_SIZE_BYTES)
 }).refine(
@@ -135,6 +151,7 @@ export function setActionTestEnv(overrides: Partial<ActionEnv>): void {
     GEMINI_RETRY_BASE_DELAY_MS: CONSTANTS.DEFAULT_GEMINI_RETRY_BASE_DELAY_MS,
     GEMINI_RETRY_MAX_DELAY_MS: CONSTANTS.DEFAULT_GEMINI_RETRY_MAX_DELAY_MS,
     REVIEW_EVENT_VERDICT: CONSTANTS.DEFAULT_REVIEW_VERDICT,
+    FAIL_ON_CHANGES_REQUESTED: false,
     MAX_DIFF_LINES_PER_PR: CONSTANTS.MAX_DIFF_LINES_PER_PR,
     MAX_FILE_SIZE_BYTES: CONSTANTS.MAX_FILE_SIZE_BYTES,
     ...overrides
@@ -170,6 +187,7 @@ export function getEnv(): Env {
       GEMINI_RETRY_BASE_DELAY_MS: cachedActionEnv.GEMINI_RETRY_BASE_DELAY_MS,
       GEMINI_RETRY_MAX_DELAY_MS: cachedActionEnv.GEMINI_RETRY_MAX_DELAY_MS,
       REVIEW_EVENT_VERDICT: cachedActionEnv.REVIEW_EVENT_VERDICT,
+      FAIL_ON_CHANGES_REQUESTED: cachedActionEnv.FAIL_ON_CHANGES_REQUESTED,
       MAX_DIFF_LINES_PER_PR: cachedActionEnv.MAX_DIFF_LINES_PER_PR,
       MAX_FILE_SIZE_BYTES: cachedActionEnv.MAX_FILE_SIZE_BYTES
     };
@@ -202,6 +220,7 @@ export function setTestEnv(overrides: Partial<Env>): void {
     GEMINI_RETRY_BASE_DELAY_MS: CONSTANTS.DEFAULT_GEMINI_RETRY_BASE_DELAY_MS,
     GEMINI_RETRY_MAX_DELAY_MS: CONSTANTS.DEFAULT_GEMINI_RETRY_MAX_DELAY_MS,
     REVIEW_EVENT_VERDICT: CONSTANTS.DEFAULT_REVIEW_VERDICT,
+    FAIL_ON_CHANGES_REQUESTED: false,
     MAX_DIFF_LINES_PER_PR: CONSTANTS.MAX_DIFF_LINES_PER_PR,
     MAX_FILE_SIZE_BYTES: CONSTANTS.MAX_FILE_SIZE_BYTES,
     ...overrides

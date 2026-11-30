@@ -10,8 +10,10 @@ import { DiffSanitizer } from './rules/sanitizer.js';
 import { GeminiReviewClient, GeminiReviewError } from './llm/client.js';
 import { buildReviewUserPrompt } from './llm/prompts.js';
 import { ReviewOutput } from './llm/schemas.js';
-import { ReviewAggregator } from './aggregator.js';
-import { ReviewPublisher } from '../github/review-publisher.js';
+import { ReviewAggregator, computeFindingFingerprint } from './aggregator.js';
+import { ReviewPublisher, ReviewPublishResult } from '../github/review-publisher.js';
+import { ThreadManager, ResolvedIssueSummary } from '../github/thread-manager.js';
+import { SummaryCommentManager } from '../github/summary-manager.js';
 import { logger } from '../utils/logger.js';
 
 export interface ReviewTargetParams {
@@ -35,7 +37,9 @@ export class ReviewOrchestrator {
     private aggregator: ReviewAggregator,
     private publisher: ReviewPublisher,
     private diffSanitizer: DiffSanitizer = new DiffSanitizer(),
-    private bannedImportsScanner: BannedImportsRule = new BannedImportsRule()
+    private bannedImportsScanner: BannedImportsRule = new BannedImportsRule(),
+    private threadManager: ThreadManager = new ThreadManager(),
+    private summaryManager: SummaryCommentManager = new SummaryCommentManager()
   ) { }
 
   public async handlePullRequest(payload: PullRequestWebhookPayload): Promise<void> {
@@ -70,7 +74,7 @@ export class ReviewOrchestrator {
     });
   }
 
-  public async reviewTarget(params: ReviewTargetParams): Promise<void> {
+  public async reviewTarget(params: ReviewTargetParams): Promise<ReviewPublishResult | null> {
     const { owner, repo, pullNumber, title, body, octokit } = params;
     let headSha = params.headSha;
 
@@ -111,8 +115,16 @@ export class ReviewOrchestrator {
         { owner, repo, pullNumber, headSha },
         'Review already exists for this commit SHA; skipping duplicate analysis'
       );
-      return;
+      return null;
     }
+
+    // 3.1. Fetch existing PR review threads via GraphQL for resolution and regression tracking
+    const existingThreads = await this.threadManager.fetchReviewThreads(
+      octokit,
+      owner,
+      repo,
+      pullNumber
+    );
 
     // 4. Fetch changed reviewable files with bounded pagination and classification
     const diffResult: DiffFetchResult = typeof (this.diffService as any).getDiffFetchResult === 'function'
@@ -128,7 +140,7 @@ export class ReviewOrchestrator {
     const reviewableFiles: ReviewableFile[] = diffResult.reviewableFiles;
     if (reviewableFiles.length === 0) {
       logger.info({ owner, repo, pullNumber }, 'No reviewable files found in PR. Skipping review.');
-      return;
+      return null;
     }
 
     // 5. Parse unified diffs into hunk maps
@@ -234,6 +246,70 @@ export class ReviewOrchestrator {
       boundaryMap
     );
 
+    // 8.1. Thread Reconciliation: Automatic Comment Resolution & Regression Detection
+    const openBotThreads = existingThreads.filter(t => t.isBotThread && !t.isResolved && t.findingId);
+    const resolvedBotThreads = existingThreads.filter(t => t.isBotThread && t.isResolved && t.findingId);
+    const currentFingerprints = new Set(
+      aggregationResult.validInlineFindings.map(f => f.fingerprint || computeFindingFingerprint(f))
+    );
+
+    // A. Detect Fixed Issues: Open bot threads whose finding is no longer present in current diff
+    const resolvedIssuesList: ResolvedIssueSummary[] = [];
+
+    for (const thread of openBotThreads) {
+      if (!currentFingerprints.has(thread.findingId!)) {
+        const changedFile = reviewableFiles.find(f => f.filename === thread.path);
+        const resolvingDiff = this.threadManager.extractResolvingDiffForFile(changedFile, thread.line);
+
+        const isResolved = await this.threadManager.resolveThread(
+          octokit,
+          owner,
+          repo,
+          pullNumber,
+          thread,
+          headSha,
+          resolvingDiff
+        );
+
+        if (isResolved) {
+          resolvedIssuesList.push({
+            findingId: thread.findingId!,
+            path: thread.path,
+            title: this.threadManager.extractTitleFromThread(thread),
+            resolvedInCommit: headSha,
+            threadId: thread.id
+          });
+        }
+      }
+    }
+
+    // B. Detect Regressions: Current findings that match a previously resolved thread
+    const resolvedFindingMap = new Map<string, string>();
+    for (const t of resolvedBotThreads) {
+      if (t.findingId) {
+        resolvedFindingMap.set(t.findingId, t.id);
+      }
+    }
+
+    for (const finding of aggregationResult.validInlineFindings) {
+      const fp = finding.fingerprint || computeFindingFingerprint(finding);
+      if (resolvedFindingMap.has(fp)) {
+        finding.isRegression = true;
+        finding.previousThreadId = resolvedFindingMap.get(fp);
+        logger.info(
+          { file: finding.path, line: finding.line, fingerprint: fp },
+          'Bug regression detected: previously resolved issue reappeared in latest commit'
+        );
+      }
+    }
+
+    // C. Set of open finding IDs to prevent duplicate inline comments for already flagged open issues
+    const activeOpenFindingIds = new Set(
+      openBotThreads
+        .filter(t => currentFingerprints.has(t.findingId!))
+        .map(t => t.findingId!)
+    );
+
     // 9. Pre-Publication Live Head Check: Do not publish findings for a stale commit
     if (typeof octokit.rest?.pulls?.get === 'function') {
       try {
@@ -247,15 +323,15 @@ export class ReviewOrchestrator {
             { owner, repo, pullNumber, analyzedSha: headSha, currentSha: currentPr.head.sha },
             'Aborting review publication: PR head SHA advanced while review was running. Stale findings discarded.'
           );
-          return;
+          return null;
         }
       } catch (err: any) {
         logger.debug({ owner, repo, pullNumber, err: err.message }, 'Could not re-verify live PR head before publishing');
       }
     }
 
-    // 10. Publish Review to GitHub (with targeted HTTP 422 fallback and metadata options)
-    await this.publisher.publishReview(
+    // 10. Update or Create Single Persistent PR Summary Comment
+    await this.summaryManager.publishOrUpdateSummary(
       octokit,
       owner,
       repo,
@@ -269,11 +345,34 @@ export class ReviewOrchestrator {
         totalFilesReturned: diffResult.totalFilesReturned,
         totalChangedLines: diffResult.totalChangedLines,
         modelUsed,
-        isAiDegraded
+        isAiDegraded,
+        resolvedIssues: resolvedIssuesList
       }
     );
 
-    logger.info({ owner, repo, pullNumber, headSha }, 'PR review orchestration finished successfully');
+    // 11. Publish Review to GitHub (Inline comments & review verdict)
+    const publishResult = await this.publisher.publishReview(
+      octokit,
+      owner,
+      repo,
+      pullNumber,
+      headSha,
+      aggregationResult,
+      {
+        skippedFiles: diffResult.skippedFiles,
+        isTruncated: diffResult.isTruncated,
+        truncationReason: diffResult.truncationReason,
+        totalFilesReturned: diffResult.totalFilesReturned,
+        totalChangedLines: diffResult.totalChangedLines,
+        modelUsed,
+        isAiDegraded,
+        activeOpenFindingIds,
+        resolvedIssues: resolvedIssuesList
+      }
+    );
+
+    logger.info({ owner, repo, pullNumber, headSha, publishResult }, 'PR review orchestration finished successfully');
+    return publishResult;
   }
 }
 

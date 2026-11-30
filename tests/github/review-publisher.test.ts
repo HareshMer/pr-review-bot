@@ -529,6 +529,139 @@ describe('ReviewPublisher (Idempotency & Targeted 422 Fallback)', () => {
 
       expect(mockCreateReview.mock.calls[0][0].event).toBe('REQUEST_CHANGES');
     });
+
+    it('should enforce REQUEST_CHANGES for medium-severity (WARNING) findings as well', async () => {
+      setTestEnv({ REVIEW_EVENT_VERDICT: 'APPROVE' });
+      const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 305 } });
+      const mockOctokit: any = { rest: { pulls: { createReview: mockCreateReview } } };
+
+      const warningResult: any = {
+        validInlineFindings: [
+          { path: 'src/config.ts', line: 12, severity: 'WARNING', category: 'CODE_QUALITY', title: 'Deprecated API', message: 'Use new API', source: 'RULE' }
+        ],
+        outOfBoundsFindings: [],
+        summary: 'Warning PR'
+      };
+
+      const result = await publisher.publishReview(mockOctokit, 'org', 'repo', 1, 'sha-warn', warningResult);
+
+      expect(mockCreateReview).toHaveBeenCalledTimes(1);
+      expect(mockCreateReview.mock.calls[0][0].event).toBe('REQUEST_CHANGES');
+      expect(result.verdict).toBe('REQUEST_CHANGES');
+      expect(result.published).toBe(true);
+    });
+  });
+
+  describe('Report Generation Optimization (Avoid Duplicate Review Reports)', () => {
+    it('should skip generating a new review when no new comments exist and verdict is unchanged', async () => {
+      setTestEnv({ REVIEW_EVENT_VERDICT: 'COMMENT' });
+      const mockCreateReview = vi.fn();
+      const mockListReviews = vi.fn().mockResolvedValue({
+        data: [
+          {
+            id: 1,
+            state: 'COMMENTED',
+            user: { login: 'ai-pr-bot[bot]', type: 'Bot' }
+          }
+        ]
+      });
+
+      const mockOctokit: any = {
+        rest: {
+          pulls: {
+            createReview: mockCreateReview,
+            listReviews: mockListReviews
+          }
+        }
+      };
+
+      const cleanResult: any = {
+        validInlineFindings: [],
+        outOfBoundsFindings: [],
+        summary: 'Clean diff'
+      };
+
+      const result = await publisher.publishReview(mockOctokit, 'org', 'repo', 1, 'sha-clean', cleanResult);
+
+      expect(mockCreateReview).not.toHaveBeenCalled();
+      expect(result.published).toBe(false);
+      expect(result.reason).toBe('UNMODIFIED_VERDICT_NO_NEW_COMMENTS');
+      expect(result.verdict).toBe('COMMENT');
+    });
+
+    it('should generate a new review when no new comments exist but verdict changed (e.g. from REQUEST_CHANGES to COMMENT)', async () => {
+      setTestEnv({ REVIEW_EVENT_VERDICT: 'COMMENT' });
+      const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 401 } });
+      const mockListReviews = vi.fn().mockResolvedValue({
+        data: [
+          {
+            id: 1,
+            state: 'CHANGES_REQUESTED',
+            user: { login: 'ai-pr-bot[bot]', type: 'Bot' }
+          }
+        ]
+      });
+
+      const mockOctokit: any = {
+        rest: {
+          pulls: {
+            createReview: mockCreateReview,
+            listReviews: mockListReviews
+          }
+        }
+      };
+
+      const cleanResult: any = {
+        validInlineFindings: [],
+        outOfBoundsFindings: [],
+        summary: 'All issues resolved'
+      };
+
+      const result = await publisher.publishReview(mockOctokit, 'org', 'repo', 1, 'sha-resolved', cleanResult);
+
+      expect(mockCreateReview).toHaveBeenCalledTimes(1);
+      expect(mockCreateReview.mock.calls[0][0].event).toBe('COMMENT');
+      expect(result.published).toBe(true);
+      expect(result.verdict).toBe('COMMENT');
+    });
+
+    it('should generate a new review when new inline comments exist even if verdict is unchanged', async () => {
+      setTestEnv({ REVIEW_EVENT_VERDICT: 'COMMENT' });
+      const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 402 } });
+      const mockListReviews = vi.fn().mockResolvedValue({
+        data: [
+          {
+            id: 1,
+            state: 'CHANGES_REQUESTED',
+            user: { login: 'ai-pr-bot[bot]', type: 'Bot' }
+          }
+        ]
+      });
+
+      const mockOctokit: any = {
+        rest: {
+          pulls: {
+            createReview: mockCreateReview,
+            listReviews: mockListReviews
+          }
+        }
+      };
+
+      const warningResult: any = {
+        validInlineFindings: [
+          { path: 'src/index.ts', line: 10, severity: 'WARNING', category: 'SECURITY', title: 'Issue', message: 'Details', source: 'RULE' }
+        ],
+        outOfBoundsFindings: [],
+        summary: 'Still has issues'
+      };
+
+      const result = await publisher.publishReview(mockOctokit, 'org', 'repo', 1, 'sha-commented', warningResult);
+
+      expect(mockCreateReview).toHaveBeenCalledTimes(1);
+      expect(mockCreateReview.mock.calls[0][0].event).toBe('REQUEST_CHANGES');
+      expect(result.published).toBe(true);
+      expect(result.commentsCount).toBe(1);
+    });
   });
 });
 

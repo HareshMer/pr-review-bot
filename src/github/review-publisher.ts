@@ -1,6 +1,7 @@
 import { Octokit } from '@octokit/rest';
-import { AggregatedFinding, ReviewAggregationResult } from '../analyzer/aggregator.js';
+import { AggregatedFinding, ReviewAggregationResult, computeFindingFingerprint } from '../analyzer/aggregator.js';
 import { SkippedFile } from './diff-service.js';
+import { ResolvedIssueSummary } from './thread-manager.js';
 import { getEnv } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 
@@ -20,6 +21,17 @@ export interface ReviewMetadataOptions {
   modelUsed?: string;
   isAiDegraded?: boolean;
   eventOverride?: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE';
+  activeOpenFindingIds?: Set<string>;
+  resolvedIssues?: ResolvedIssueSummary[];
+  forcePublish?: boolean;
+}
+
+export interface ReviewPublishResult {
+  published: boolean;
+  verdict: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE';
+  commentsCount: number;
+  reviewId?: number;
+  reason?: string;
 }
 
 export class ReviewPublisher {
@@ -100,6 +112,77 @@ export class ReviewPublisher {
   }
 
   /**
+   * Retrieves the latest review verdict submitted by this bot for a given PR.
+   * Returns 'REQUEST_CHANGES' | 'APPROVE' | 'COMMENT' | null if no bot review exists.
+   */
+  public async getLatestReviewState(
+    octokit: Octokit,
+    owner: string,
+    repo: string,
+    pullNumber: number
+  ): Promise<'REQUEST_CHANGES' | 'APPROVE' | 'COMMENT' | null> {
+    try {
+      if (!octokit.rest?.pulls?.listReviews) {
+        return null;
+      }
+
+      let botLogin: string | undefined;
+      try {
+        const { data: user } = await octokit.rest.users.getAuthenticated();
+        botLogin = user?.login;
+      } catch {
+        // Fallback if token scope does not support getAuthenticated
+      }
+
+      const reviews: any[] = [];
+      if (octokit.paginate && typeof octokit.paginate.iterator === 'function') {
+        const iterator = octokit.paginate.iterator(octokit.rest.pulls.listReviews, {
+          owner,
+          repo,
+          pull_number: pullNumber,
+          per_page: 100
+        });
+        for await (const response of iterator) {
+          reviews.push(...response.data);
+        }
+      } else {
+        const response = await octokit.rest.pulls.listReviews({
+          owner,
+          repo,
+          pull_number: pullNumber,
+          per_page: 100
+        });
+        reviews.push(...response.data);
+      }
+
+      const botReviews = reviews.filter(review => {
+        return botLogin
+          ? review.user?.login === botLogin
+          : (review.user?.type === 'Bot' || review.user?.login?.endsWith('[bot]'));
+      });
+
+      if (botReviews.length === 0) {
+        return null;
+      }
+
+      // Latest review is the last in chronological order
+      const latestReview = botReviews[botReviews.length - 1];
+      const state = latestReview.state;
+
+      if (state === 'CHANGES_REQUESTED') return 'REQUEST_CHANGES';
+      if (state === 'APPROVED') return 'APPROVE';
+      if (state === 'COMMENTED') return 'COMMENT';
+      return null;
+    } catch (err: any) {
+      logger.warn(
+        { owner, repo, pullNumber, err: err.message },
+        'Failed to query latest review state for PR; defaulting to null'
+      );
+      return null;
+    }
+  }
+
+  /**
    * Publishes a pull request review with inline comments and an overall summary.
    * If GitHub rejects inline comments with HTTP 422 (comment position error), applies a
    * single targeted fallback that publishes all actionable findings inside the review body.
@@ -112,11 +195,26 @@ export class ReviewPublisher {
     commitSha: string,
     result: ReviewAggregationResult,
     options?: ReviewMetadataOptions
-  ): Promise<void> {
+  ): Promise<ReviewPublishResult> {
     const env = getEnv();
 
-    // 1. Format individual inline comments
-    const comments: GitHubReviewComment[] = result.validInlineFindings.map(finding => ({
+    // 1. Format individual inline comments, filtering out findings that already have an open unresolved thread
+    const findingsToComment = result.validInlineFindings.filter(finding => {
+      // Always comment if it is a regression
+      if (finding.isRegression) return true;
+      // Skip if this finding already has an active open thread
+      const fp = finding.fingerprint || computeFindingFingerprint(finding);
+      if (options?.activeOpenFindingIds?.has(fp)) {
+        logger.debug(
+          { file: finding.path, line: finding.line, fingerprint: fp },
+          'Skipping inline comment for finding with active open thread'
+        );
+        return false;
+      }
+      return true;
+    });
+
+    const comments: GitHubReviewComment[] = findingsToComment.map(finding => ({
       path: finding.path,
       line: finding.line,
       side: 'RIGHT',
@@ -132,17 +230,43 @@ export class ReviewPublisher {
     const hasCriticalFinding = result.validInlineFindings.some(f => f.severity === 'CRITICAL');
     const hasWarningFinding = result.validInlineFindings.some(f => f.severity === 'WARNING');
 
-    // Precedence rule 1: Critical findings (deterministic or AI) must always request changes
-    if (hasCriticalFinding) {
+    // Precedence rule 1: Both Critical and Warning (medium-severity) findings must request changes
+    if (hasCriticalFinding || hasWarningFinding) {
       reviewEvent = 'REQUEST_CHANGES';
     } else if (options?.isAiDegraded) {
       // Precedence rule 2: If AI failed / degraded, never allow APPROVE
       if (reviewEvent === 'APPROVE') {
         reviewEvent = 'COMMENT';
       }
-    } else if (hasWarningFinding && reviewEvent === 'APPROVE') {
-      // Precedence rule 3: Warning findings suppress APPROVE
-      reviewEvent = 'COMMENT';
+    }
+
+    // 4. Report Generation Gate:
+    // Avoid generating a new review report on every review.
+    // Generate a new review only when adding comments or changing the verdict,
+    // otherwise update only the persistent summary comment and skip submitting a new review.
+    const previousVerdict = await this.getLatestReviewState(octokit, owner, repo, pullNumber);
+    const isVerdictChanged = previousVerdict === null || previousVerdict !== reviewEvent;
+    const hasNewComments = comments.length > 0;
+
+    if (!hasNewComments && !isVerdictChanged && !options?.forcePublish) {
+      logger.info(
+        {
+          owner,
+          repo,
+          pullNumber,
+          commitSha,
+          reviewEvent,
+          previousVerdict,
+          commentsCount: 0
+        },
+        'Skipping new review report creation: no new comments to post and review verdict unchanged. Existing summary report updated.'
+      );
+      return {
+        published: false,
+        verdict: reviewEvent,
+        commentsCount: 0,
+        reason: 'UNMODIFIED_VERDICT_NO_NEW_COMMENTS'
+      };
     }
 
     logger.info(
@@ -158,7 +282,7 @@ export class ReviewPublisher {
     );
 
     try {
-      await octokit.rest.pulls.createReview({
+      const response = await octokit.rest.pulls.createReview({
         owner,
         repo,
         pull_number: pullNumber,
@@ -169,6 +293,12 @@ export class ReviewPublisher {
       });
 
       logger.info({ owner, repo, pullNumber }, 'Successfully published GitHub pull request review');
+      return {
+        published: true,
+        verdict: reviewEvent,
+        commentsCount: comments.length,
+        reviewId: response?.data?.id
+      };
     } catch (error: any) {
       const isCommentPositionErr = this.isCommentPositionError(error);
 
@@ -189,7 +319,7 @@ export class ReviewPublisher {
         const fallbackSummaryMarkdown = this.buildFallbackSummaryMarkdown(result, commitSha, options);
 
         try {
-          await octokit.rest.pulls.createReview({
+          const fallbackResponse = await octokit.rest.pulls.createReview({
             owner,
             repo,
             pull_number: pullNumber,
@@ -203,7 +333,13 @@ export class ReviewPublisher {
             { owner, repo, pullNumber, commitSha },
             'Successfully published fallback GitHub review without inline comments'
           );
-          return;
+          return {
+            published: true,
+            verdict: reviewEvent,
+            commentsCount: 0,
+            reviewId: fallbackResponse?.data?.id,
+            reason: 'FALLBACK_REVIEW_BODY'
+          };
         } catch (fallbackError: any) {
           logger.error(
             {
@@ -296,7 +432,15 @@ export class ReviewPublisher {
       SUGGESTION: '💡 **SUGGESTION**'
     }[finding.severity];
 
-    let markdown = `${severityBadge} [${finding.category}]: **${finding.title}**\n\n${finding.message}\n`;
+    const fp = finding.fingerprint || computeFindingFingerprint(finding);
+    let markdown = `<!-- ai-pr-finding-id: ${fp} -->\n`;
+
+    if (finding.isRegression) {
+      markdown += `> [!CAUTION]\n`;
+      markdown += `> 🔄 **REGRESSION ALERT**: This issue was previously fixed in an earlier commit, but has reappeared in this update!\n\n`;
+    }
+
+    markdown += `${severityBadge} [${finding.category}]: **${finding.title}**\n\n${finding.message}\n`;
 
     if (finding.suggestion && finding.suggestion.trim().length > 0) {
       markdown += `\n\`\`\`suggestion\n${finding.suggestion}\n\`\`\`\n`;
@@ -316,9 +460,16 @@ export class ReviewPublisher {
     const criticalCount = result.validInlineFindings.filter(f => f.severity === 'CRITICAL').length;
     const warningCount = result.validInlineFindings.filter(f => f.severity === 'WARNING').length;
     const suggestionCount = result.validInlineFindings.filter(f => f.severity === 'SUGGESTION').length;
+    const regressionCount = result.validInlineFindings.filter(f => f.isRegression).length;
+    const resolvedCount = options?.resolvedIssues?.length ?? 0;
 
     let markdown = `<!-- ai-pr-review-bot-commit: ${commitSha} -->\n`;
     markdown += `## 🤖 AI Pull Request Review\n\n`;
+
+    if (regressionCount > 0) {
+      markdown += `> [!CAUTION]\n`;
+      markdown += `> **Regression Alert**: ${regressionCount} previously fixed issue(s) have reappeared in commit \`${commitSha.slice(0, 7)}\`!\n\n`;
+    }
 
     if (options?.isTruncated) {
       const skippedCount = options.skippedFiles?.length ?? 0;
@@ -335,19 +486,37 @@ export class ReviewPublisher {
     markdown += `${result.summary}\n\n`;
 
     markdown += `### 📊 Review Overview\n`;
-    markdown += `- **Total Issues Identified**: ${totalFindings}\n`;
+    markdown += `- **Active Issues Identified**: ${totalFindings}\n`;
     markdown += `- **Critical**: ${criticalCount} 🚨\n`;
     markdown += `- **Warnings**: ${warningCount} ⚠️\n`;
-    markdown += `- **Suggestions**: ${suggestionCount} 💡\n\n`;
+    markdown += `- **Suggestions**: ${suggestionCount} 💡\n`;
+    if (resolvedCount > 0) {
+      markdown += `- **Resolved Issues**: ${resolvedCount} ✅\n`;
+    }
+    if (regressionCount > 0) {
+      markdown += `- **Regressions**: ${regressionCount} 🔄🚨\n`;
+    }
+    markdown += `\n`;
 
     if (result.validInlineFindings.length > 0) {
       markdown += `### 🔍 Actionable Findings Summary\n\n`;
-      markdown += `| File | Line | Severity | Category | Title |\n`;
-      markdown += `| :--- | :--- | :--- | :--- | :--- |\n`;
+      markdown += `| File | Line | Severity | Category | Title | Status |\n`;
+      markdown += `| :--- | :--- | :--- | :--- | :--- | :--- |\n`;
 
       for (const f of result.validInlineFindings) {
         const icon = f.severity === 'CRITICAL' ? '🚨' : f.severity === 'WARNING' ? '⚠️' : '💡';
-        markdown += `| \`${f.path}\` | \`${f.line}\` | ${icon} ${f.severity} | ${f.category} | ${f.title} |\n`;
+        const status = f.isRegression ? '🔄 **REGRESSION**' : 'Active';
+        markdown += `| \`${f.path}\` | \`${f.line}\` | ${icon} ${f.severity} | ${f.category} | ${f.title} | ${status} |\n`;
+      }
+      markdown += `\n`;
+    }
+
+    if (options?.resolvedIssues && options.resolvedIssues.length > 0) {
+      markdown += `### ✅ Resolved Issues History\n\n`;
+      markdown += `| File | Issue | Resolved In |\n`;
+      markdown += `| :--- | :--- | :--- |\n`;
+      for (const r of options.resolvedIssues) {
+        markdown += `| \`${r.path}\` | ${r.title || 'Addressed'} | \`${r.resolvedInCommit.slice(0, 7)}\` |\n`;
       }
       markdown += `\n`;
     }
