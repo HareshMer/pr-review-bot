@@ -2,8 +2,8 @@ export const CONSTANTS = {
   DEFAULT_PORT: 3000,
   DEFAULT_HOST: '0.0.0.0',
   DEFAULT_LOG_LEVEL: 'info',
-  DEFAULT_GEMINI_MODEL: 'gemini-3.8-flash',
-  DEFAULT_GEMINI_FALLBACK_MODELS: ['gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+  DEFAULT_GEMINI_MODEL: 'gemini-3.6-flash',
+  DEFAULT_GEMINI_FALLBACK_MODELS: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
   DEFAULT_REVIEW_VERDICT: 'COMMENT' as const,
 
   // Gemini Reliability Defaults

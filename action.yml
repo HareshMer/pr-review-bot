@@ -13,11 +13,11 @@ inputs:
   gemini_model:
     description: "Primary Google Gemini model to use."
     required: false
-    default: "gemini-3.8-flash"
+    default: "gemini-3.6-flash"
   gemini_fallback_models:
     description: "Comma-separated list of fallback Gemini models."
     required: false
-    default: "gemini-3.6-flash,gemini-3.5-flash-lite"
+    default: "gemini-3.8-flash,gemini-3.5-flash-lite"
   review_verdict:
     description: "Default review verdict event (COMMENT, REQUEST_CHANGES, APPROVE)."
     required: false
