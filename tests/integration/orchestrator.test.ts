@@ -129,9 +129,10 @@ describe('ReviewOrchestrator Integration Test', () => {
     expect(aiComment.body).toContain('```suggestion');
     expect(aiComment.body).toContain('export function login()');
 
-    // Check review body markdown summary
-    expect(reviewCallArgs.body).toContain('## 🤖 AI Pull Request Review');
-    expect(reviewCallArgs.body).toContain('| `src/auth.ts` | `2` | 🚨 CRITICAL |');
+    // Check lightweight inline review body (full summary is maintained separately by SummaryCommentManager)
+    expect(reviewCallArgs.body).toContain('<!-- ai-pr-review-bot-commit: mock-commit-sha-987 -->');
+    expect(reviewCallArgs.body).toContain('Posted **3** inline comment(s) on changed lines.');
+    expect(reviewCallArgs.body).not.toContain('| `src/auth.ts` | `2` | 🚨 CRITICAL |');
   });
 
   it('should skip review when a review already exists for the commit SHA (idempotency)', async () => {
@@ -445,8 +446,7 @@ describe('ReviewOrchestrator Integration Test', () => {
       // Verify review was published despite Gemini failure
       expect(mockCreateReview).toHaveBeenCalledTimes(1);
       const call = mockCreateReview.mock.calls[0][0];
-      expect(call.body).toContain('AI Semantic Review Unavailable');
-      expect(call.body).toContain('Deterministic Rules Only');
+      expect(call.body).toContain('Deterministic Rules Only; Gemini AI Unavailable');
       // Secret rule was preserved
       expect(call.comments).toHaveLength(1);
       expect(call.comments[0].body).toContain('GitHub Personal Access Token');
@@ -590,7 +590,7 @@ describe('ReviewOrchestrator Integration Test', () => {
       expect(mockCreateReview).toHaveBeenCalledTimes(1);
       // Because AI was unavailable, APPROVE must NEVER be issued; downgraded to COMMENT
       expect(mockCreateReview.mock.calls[0][0].event).toBe('COMMENT');
-      expect(mockCreateReview.mock.calls[0][0].body).toContain('AI Semantic Review Unavailable');
+      expect(mockCreateReview.mock.calls[0][0].body).toContain('Deterministic Rules Only; Gemini AI Unavailable');
     });
 
     it('should rethrow unexpected TypeError without swallowing it', async () => {

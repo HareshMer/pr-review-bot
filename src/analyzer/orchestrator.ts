@@ -118,12 +118,28 @@ export class ReviewOrchestrator {
       return null;
     }
 
-    // 3.1. Fetch existing PR review threads via GraphQL for resolution and regression tracking
+    // 3.1. Fetch bot identity, existing summary details (for incremental diff), and PR review threads
+    let botLogin: string | undefined;
+    if (typeof octokit.rest?.users?.getAuthenticated === 'function') {
+      try {
+        const { data: user } = await octokit.rest.users.getAuthenticated();
+        botLogin = user?.login;
+      } catch {
+        // Fallback if token scope does not support getAuthenticated
+      }
+    }
+
+    const existingSummary = typeof (this.summaryManager as any).findExistingSummaryCommentDetails === 'function'
+      ? await (this.summaryManager as any).findExistingSummaryCommentDetails(octokit, owner, repo, pullNumber)
+      : null;
+    const previousCommitSha: string | undefined = existingSummary?.previousCommitSha;
+
     const existingThreads = await this.threadManager.fetchReviewThreads(
       octokit,
       owner,
       repo,
-      pullNumber
+      pullNumber,
+      botLogin
     );
 
     // 4. Fetch changed reviewable files with bounded pagination and classification
@@ -139,7 +155,42 @@ export class ReviewOrchestrator {
 
     const reviewableFiles: ReviewableFile[] = diffResult.reviewableFiles;
     if (reviewableFiles.length === 0) {
-      logger.info({ owner, repo, pullNumber }, 'No reviewable files found in PR. Skipping review.');
+      const openBotThreads = existingThreads.filter(t => t.isBotThread && !t.isResolved && t.findingId);
+      if (openBotThreads.length === 0 && !existingSummary) {
+        logger.info({ owner, repo, pullNumber }, 'No reviewable files found in PR. Skipping review.');
+        return null;
+      }
+
+      logger.info({ owner, repo, pullNumber }, 'No reviewable files remain; reconciling open threads and updating summary.');
+      const resolvedIssuesList: ResolvedIssueSummary[] = [];
+      for (const thread of openBotThreads) {
+        const isResolved = await this.threadManager.resolveThread(
+          octokit,
+          owner,
+          repo,
+          pullNumber,
+          thread,
+          headSha
+        );
+        if (isResolved) {
+          resolvedIssuesList.push({
+            findingId: thread.findingId!,
+            path: thread.path,
+            title: this.threadManager.extractTitleFromThread(thread),
+            resolvedInCommit: headSha,
+            threadId: thread.id
+          });
+        }
+      }
+      const emptyAggregation = {
+        validInlineFindings: [],
+        outOfBoundsFindings: [],
+        summary: 'No reviewable code changes remain in this pull request.'
+      };
+      await this.summaryManager.publishOrUpdateSummary(octokit, owner, repo, pullNumber, headSha, emptyAggregation, {
+        skippedFiles: diffResult.skippedFiles,
+        resolvedIssues: resolvedIssuesList
+      });
       return null;
     }
 
@@ -249,36 +300,87 @@ export class ReviewOrchestrator {
     // 8.1. Thread Reconciliation: Automatic Comment Resolution & Regression Detection
     const openBotThreads = existingThreads.filter(t => t.isBotThread && !t.isResolved && t.findingId);
     const resolvedBotThreads = existingThreads.filter(t => t.isBotThread && t.isResolved && t.findingId);
-    const currentFingerprints = new Set(
-      aggregationResult.validInlineFindings.map(f => f.fingerprint || computeFindingFingerprint(f))
-    );
+    const currentFingerprints = new Set([
+      ...aggregationResult.validInlineFindings.map(f => f.fingerprint || computeFindingFingerprint(f)),
+      ...aggregationResult.outOfBoundsFindings.map(f => f.fingerprint || computeFindingFingerprint(f))
+    ]);
 
     // A. Detect Fixed Issues: Open bot threads whose finding is no longer present in current diff
-    const resolvedIssuesList: ResolvedIssueSummary[] = [];
+    const threadsToResolve = openBotThreads.filter(t => !currentFingerprints.has(t.findingId!));
+    let incrementalFilesMap: Map<string, ReviewableFile> | undefined;
 
-    for (const thread of openBotThreads) {
-      if (!currentFingerprints.has(thread.findingId!)) {
-        const changedFile = reviewableFiles.find(f => f.filename === thread.path);
-        const resolvingDiff = this.threadManager.extractResolvingDiffForFile(changedFile, thread.line);
-
-        const isResolved = await this.threadManager.resolveThread(
-          octokit,
+    if (
+      threadsToResolve.length > 0 &&
+      previousCommitSha &&
+      previousCommitSha !== headSha &&
+      typeof octokit.rest?.repos?.compareCommitsWithBasehead === 'function'
+    ) {
+      try {
+        const { data: compareData } = await octokit.rest.repos.compareCommitsWithBasehead({
           owner,
           repo,
-          pullNumber,
-          thread,
-          headSha,
-          resolvingDiff
+          basehead: `${previousCommitSha}...${headSha}`
+        });
+        incrementalFilesMap = new Map();
+        for (const f of compareData?.files ?? []) {
+          if (f.filename && f.patch) {
+            incrementalFilesMap.set(f.filename, {
+              filename: f.filename,
+              additions: f.additions ?? 0,
+              deletions: f.deletions ?? 0,
+              changes: f.changes ?? 0,
+              patch: f.patch
+            });
+          }
+        }
+      } catch (err: any) {
+        logger.debug(
+          { owner, repo, pullNumber, previousCommitSha, headSha, err: err.message },
+          'Could not fetch incremental commit diff for resolution; falling back to PR diff'
         );
+      }
+    }
 
-        if (isResolved) {
-          resolvedIssuesList.push({
-            findingId: thread.findingId!,
-            path: thread.path,
-            title: this.threadManager.extractTitleFromThread(thread),
-            resolvedInCommit: headSha,
-            threadId: thread.id
-          });
+    const resolvedIssuesList: ResolvedIssueSummary[] = [];
+    const seenResolvedIds = new Set<string>();
+
+    for (const thread of threadsToResolve) {
+      const incrementalFile = incrementalFilesMap?.get(thread.path);
+      const changedFile = incrementalFile ?? reviewableFiles.find(f => f.filename === thread.path);
+      const resolvingDiff = this.threadManager.extractResolvingDiffForFile(
+        changedFile,
+        thread.originalLine ?? thread.line
+      );
+
+      const isResolved = await this.threadManager.resolveThread(
+        octokit,
+        owner,
+        repo,
+        pullNumber,
+        thread,
+        headSha,
+        resolvingDiff
+      );
+
+      if (isResolved) {
+        seenResolvedIds.add(thread.findingId!);
+        resolvedIssuesList.push({
+          findingId: thread.findingId!,
+          path: thread.path,
+          title: this.threadManager.extractTitleFromThread(thread),
+          resolvedInCommit: headSha,
+          threadId: thread.id
+        });
+      }
+    }
+
+    // Preserve previously resolved issues in the persistent summary history
+    if (typeof (this.threadManager as any).extractResolvedSummaryFromThread === 'function') {
+      for (const prevThread of resolvedBotThreads) {
+        const prevSummary = (this.threadManager as any).extractResolvedSummaryFromThread(prevThread);
+        if (prevSummary && !seenResolvedIds.has(prevSummary.findingId)) {
+          seenResolvedIds.add(prevSummary.findingId);
+          resolvedIssuesList.push(prevSummary);
         }
       }
     }
@@ -367,7 +469,8 @@ export class ReviewOrchestrator {
         modelUsed,
         isAiDegraded,
         activeOpenFindingIds,
-        resolvedIssues: resolvedIssuesList
+        resolvedIssues: resolvedIssuesList,
+        useLightweightReviewBody: true
       }
     );
 

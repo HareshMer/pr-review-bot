@@ -15,8 +15,14 @@ export interface SummaryCommentOptions {
   resolvedIssues?: ResolvedIssueSummary[];
 }
 
+export interface ExistingSummaryComment {
+  commentId: number;
+  previousCommitSha?: string;
+}
+
 export class SummaryCommentManager {
   public static readonly SUMMARY_MARKER = '<!-- ai-pr-review-overall-summary -->';
+  private static readonly COMMIT_MARKER_REGEX = /<!--\s*ai-pr-review-bot-commit:\s*([a-fA-F0-9]+)\s*-->/;
 
   /**
    * Publishes or updates the single persistent PR overall summary comment.
@@ -82,6 +88,30 @@ export class SummaryCommentManager {
     repo: string,
     pullNumber: number
   ): Promise<number | null> {
+    const details = await this.findExistingSummaryCommentDetails(octokit, owner, repo, pullNumber);
+    return details ? details.commentId : null;
+  }
+
+  /**
+   * Searches for an existing summary comment and extracts its ID and last reviewed commit SHA.
+   */
+  public async findExistingSummaryCommentDetails(
+    octokit: Octokit,
+    owner: string,
+    repo: string,
+    pullNumber: number
+  ): Promise<ExistingSummaryComment | null> {
+    const extractDetails = (c: { id: number; body?: string | null }): ExistingSummaryComment | null => {
+      if (c.body && c.body.includes(SummaryCommentManager.SUMMARY_MARKER)) {
+        const match = SummaryCommentManager.COMMIT_MARKER_REGEX.exec(c.body);
+        return {
+          commentId: c.id,
+          previousCommitSha: match ? match[1] : undefined
+        };
+      }
+      return null;
+    };
+
     try {
       if (octokit.paginate && typeof octokit.paginate.iterator === 'function') {
         const iterator = octokit.paginate.iterator(octokit.rest.issues.listComments, {
@@ -93,9 +123,8 @@ export class SummaryCommentManager {
 
         for await (const { data: comments } of iterator) {
           for (const c of comments) {
-            if (c.body && c.body.includes(SummaryCommentManager.SUMMARY_MARKER)) {
-              return c.id;
-            }
+            const found = extractDetails(c);
+            if (found) return found;
           }
         }
       } else {
@@ -107,9 +136,8 @@ export class SummaryCommentManager {
         });
 
         for (const c of comments) {
-          if (c.body && c.body.includes(SummaryCommentManager.SUMMARY_MARKER)) {
-            return c.id;
-          }
+          const found = extractDetails(c);
+          if (found) return found;
         }
       }
 

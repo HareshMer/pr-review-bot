@@ -24,6 +24,7 @@ export interface ReviewMetadataOptions {
   activeOpenFindingIds?: Set<string>;
   resolvedIssues?: ResolvedIssueSummary[];
   forcePublish?: boolean;
+  useLightweightReviewBody?: boolean;
 }
 
 export interface ReviewPublishResult {
@@ -200,13 +201,11 @@ export class ReviewPublisher {
 
     // 1. Format individual inline comments, filtering out findings that already have an open unresolved thread
     const findingsToComment = result.validInlineFindings.filter(finding => {
-      // Always comment if it is a regression
-      if (finding.isRegression) return true;
-      // Skip if this finding already has an active open thread
+      // Skip if this finding (including an already-flagged regression) already has an active open thread
       const fp = finding.fingerprint || computeFindingFingerprint(finding);
       if (options?.activeOpenFindingIds?.has(fp)) {
         logger.debug(
-          { file: finding.path, line: finding.line, fingerprint: fp },
+          { file: finding.path, line: finding.line, fingerprint: fp, isRegression: Boolean(finding.isRegression) },
           'Skipping inline comment for finding with active open thread'
         );
         return false;
@@ -221,8 +220,12 @@ export class ReviewPublisher {
       body: this.formatInlineComment(finding)
     }));
 
-    // 2. Format top-level PR review summary with commit marker
-    const summaryMarkdown = this.buildSummaryMarkdown(result, commitSha, options);
+    // 2. Format top-level PR review body with commit marker.
+    // When useLightweightReviewBody is true, the single persistent summary comment is maintained
+    // separately by SummaryCommentManager, so the review body stays concise and avoids duplication.
+    const summaryMarkdown = options?.useLightweightReviewBody
+      ? this.buildLightweightReviewBody(commitSha, comments.length, options)
+      : this.buildSummaryMarkdown(result, commitSha, options);
 
     // 3. Determine GitHub Review Event ('COMMENT', 'REQUEST_CHANGES', 'APPROVE')
     let reviewEvent = options?.eventOverride ?? env.REVIEW_EVENT_VERDICT;
@@ -312,8 +315,65 @@ export class ReviewPublisher {
             err: error.message,
             responseData: error.response?.data
           },
-          'GitHub rejected inline comments with 422 Unprocessable Entity (comment position error). Executing single fallback attempt with standalone actionable findings in review body.'
+          'GitHub rejected inline comments with 422 Unprocessable Entity (comment position error). Attempting per-comment recovery or fallback.'
         );
+
+        // If multiple comments were submitted and createReviewComment is available,
+        // submit the review verdict without comments and post valid inline comments individually.
+        if (comments.length > 1 && typeof octokit.rest?.pulls?.createReviewComment === 'function') {
+          let postedCount = 0;
+          const failedFindings: AggregatedFinding[] = [];
+
+          for (let i = 0; i < comments.length; i++) {
+            const c = comments[i];
+            try {
+              await octokit.rest.pulls.createReviewComment({
+                owner,
+                repo,
+                pull_number: pullNumber,
+                commit_id: commitSha,
+                path: c.path,
+                line: c.line,
+                side: c.side,
+                body: c.body
+              });
+              postedCount++;
+            } catch {
+              failedFindings.push(findingsToComment[i]);
+            }
+          }
+
+          if (postedCount > 0) {
+            const recoveryBody = failedFindings.length === 0
+              ? summaryMarkdown
+              : this.buildFallbackSummaryMarkdown(
+                  {
+                    ...result,
+                    validInlineFindings: failedFindings
+                  },
+                  commitSha,
+                  options
+                );
+
+            const recoveryResponse = await octokit.rest.pulls.createReview({
+              owner,
+              repo,
+              pull_number: pullNumber,
+              commit_id: commitSha,
+              event: reviewEvent,
+              body: recoveryBody,
+              comments: []
+            });
+
+            return {
+              published: true,
+              verdict: reviewEvent,
+              commentsCount: postedCount,
+              reviewId: recoveryResponse?.data?.id,
+              reason: failedFindings.length > 0 ? 'PARTIAL_INLINE_FALLBACK' : 'INDIVIDUAL_INLINE_RECOVERY'
+            };
+          }
+        }
 
         // Format standalone fallback review body containing all findings and suggestions
         const fallbackSummaryMarkdown = this.buildFallbackSummaryMarkdown(result, commitSha, options);
@@ -437,7 +497,8 @@ export class ReviewPublisher {
 
     if (finding.isRegression) {
       markdown += `> [!CAUTION]\n`;
-      markdown += `> 🔄 **REGRESSION ALERT**: This issue was previously fixed in an earlier commit, but has reappeared in this update!\n\n`;
+      const prevRef = finding.previousThreadId ? ` (previously resolved thread: \`${finding.previousThreadId}\`)` : '';
+      markdown += `> 🔄 **REGRESSION ALERT**: This issue was previously fixed in an earlier commit${prevRef}, but has reappeared in this update!\n\n`;
     }
 
     markdown += `${severityBadge} [${finding.category}]: **${finding.title}**\n\n${finding.message}\n`;
@@ -447,6 +508,28 @@ export class ReviewPublisher {
     }
 
     markdown += `\n> _Reviewed by AI PR Reviewer (${finding.source === 'RULE' ? 'Deterministic Rule' : 'Gemini AI'})_`;
+
+    return markdown;
+  }
+
+  private buildLightweightReviewBody(
+    commitSha: string,
+    inlineCommentsCount: number,
+    options?: ReviewMetadataOptions
+  ): string {
+    const shortSha = commitSha.slice(0, 7);
+    let markdown = `<!-- ai-pr-review-bot-commit: ${commitSha} -->\n`;
+    markdown += `### 🔍 Inline Code Review (\`${shortSha}\`)\n\n`;
+
+    if (inlineCommentsCount > 0) {
+      markdown += `Posted **${inlineCommentsCount}** inline comment(s) on changed lines. See the persistent **🤖 AI Pull Request Review** summary comment for the full overview and resolved issues history.`;
+    } else {
+      markdown += `Review status updated for commit \`${shortSha}\`. See the persistent **🤖 AI Pull Request Review** summary comment for details.`;
+    }
+
+    if (options?.isAiDegraded) {
+      markdown += `\n\n> _Deterministic Rules Only; Gemini AI Unavailable_`;
+    }
 
     return markdown;
   }

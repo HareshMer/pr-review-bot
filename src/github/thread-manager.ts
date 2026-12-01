@@ -1,4 +1,5 @@
 import { Octokit } from '@octokit/rest';
+import parseDiff from 'parse-diff';
 import { logger } from '../utils/logger.js';
 import { ReviewableFile } from './diff-service.js';
 
@@ -36,6 +37,7 @@ export interface ResolvedIssueSummary {
 export class ThreadManager {
   private static readonly FINDING_ID_REGEX = /<!--\s*ai-pr-finding-id:\s*([a-zA-Z0-9_-]+)\s*-->/;
   private static readonly TITLE_REGEX = /\]:\s*\*\*([^*]+)\*\*/;
+  private static readonly RESOLVED_COMMIT_REGEX = /Issue Resolved\*\*:\s*The identified issue has been addressed in commit `([a-fA-F0-9]+)`/;
 
   /**
    * Fetches all review threads for a pull request using GitHub GraphQL API.
@@ -170,6 +172,10 @@ export class ThreadManager {
         replyBody += `\n<details>\n<summary>🔍 View Code Changes</summary>\n\n\`\`\`diff\n${resolvingDiff.trim()}\n\`\`\`\n</details>\n`;
       }
 
+      if (thread.hasDeveloperDiscussion) {
+        replyBody += `\n> _Note: Existing developer discussion in this thread has been preserved._\n`;
+      }
+
       replyBody += `\n> _Automatically resolved by AI PR Reviewer_`;
 
       // 1. Reply to the review thread
@@ -243,7 +249,8 @@ export class ThreadManager {
   }
 
   /**
-   * Extracts the diff patch / hunk changes (added and deleted lines) for a file from reviewable files.
+   * Extracts the diff patch / hunk changes (added and deleted lines) for a file from reviewable files,
+   * targeting the hunk closest to or containing `targetLine`.
    */
   public extractResolvingDiffForFile(
     file: ReviewableFile | undefined,
@@ -251,35 +258,56 @@ export class ThreadManager {
   ): string | undefined {
     if (!file?.patch) return undefined;
 
-    const patchLines = file.patch.split('\n');
-
-    // If target line provided, try to extract hunk around that line
     if (targetLine !== undefined) {
-      let currentHunk: string[] = [];
-      let hunkFound = false;
+      try {
+        const patchWithHeader = file.patch.startsWith('---')
+          ? file.patch
+          : `--- a/${file.filename}\n+++ b/${file.filename}\n${file.patch}`;
+        const parsed = parseDiff(patchWithHeader);
+        const chunks = parsed[0]?.chunks ?? [];
 
-      for (const line of patchLines) {
-        if (line.startsWith('@@')) {
-          if (hunkFound) break;
-          currentHunk = [line];
-          continue;
+        if (chunks.length > 0) {
+          // Find chunk containing targetLine (in new or old range), or nearest chunk
+          let matchedChunk = chunks.find(c => {
+            const newEnd = c.newStart + Math.max(0, c.newLines - 1);
+            const oldEnd = c.oldStart + Math.max(0, c.oldLines - 1);
+            return (
+              (targetLine >= c.newStart && targetLine <= newEnd) ||
+              (targetLine >= c.oldStart && targetLine <= oldEnd)
+            );
+          });
+
+          if (!matchedChunk) {
+            let bestDistance = Infinity;
+            for (const c of chunks) {
+              const dist = Math.min(
+                Math.abs(targetLine - c.newStart),
+                Math.abs(targetLine - c.oldStart)
+              );
+              if (dist < bestDistance) {
+                bestDistance = dist;
+                matchedChunk = c;
+              }
+            }
+          }
+
+          if (matchedChunk) {
+            const changedOnly = matchedChunk.changes
+              .filter(ch => ch.type === 'add' || ch.type === 'del')
+              .map(ch => ch.content)
+              .slice(0, 15);
+            if (changedOnly.length > 0) {
+              return changedOnly.join('\n');
+            }
+          }
         }
-
-        currentHunk.push(line);
-        // Look for changed lines (+ or -)
-        if (line.startsWith('+') || line.startsWith('-')) {
-          hunkFound = true;
-        }
-      }
-
-      // Filter only changed lines from hunk for compact presentation
-      const changedOnly = currentHunk.filter(l => l.startsWith('+') || l.startsWith('-'));
-      if (changedOnly.length > 0) {
-        return changedOnly.slice(0, 15).join('\n');
+      } catch {
+        // Fall through to line-based extraction if parseDiff fails
       }
     }
 
     // Default: extract changed lines (+ and -) from the file's patch
+    const patchLines = file.patch.split('\n');
     const changedLines = patchLines
       .filter(l => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('+++') && !l.startsWith('---'))
       .slice(0, 20);
@@ -295,5 +323,29 @@ export class ThreadManager {
     if (!rootBody) return undefined;
     const match = ThreadManager.TITLE_REGEX.exec(rootBody);
     return match ? match[1] : undefined;
+  }
+
+  /**
+   * Reconstructs a ResolvedIssueSummary from an already-resolved bot thread.
+   */
+  public extractResolvedSummaryFromThread(thread: ReviewThread): ResolvedIssueSummary | null {
+    if (!thread.findingId || !thread.isResolved) return null;
+
+    let resolvedInCommit = 'previous';
+    for (let i = thread.comments.length - 1; i >= 0; i--) {
+      const match = ThreadManager.RESOLVED_COMMIT_REGEX.exec(thread.comments[i].body);
+      if (match) {
+        resolvedInCommit = match[1];
+        break;
+      }
+    }
+
+    return {
+      findingId: thread.findingId,
+      path: thread.path,
+      title: this.extractTitleFromThread(thread),
+      resolvedInCommit,
+      threadId: thread.id
+    };
   }
 }

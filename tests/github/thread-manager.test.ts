@@ -172,4 +172,92 @@ describe('ThreadManager', () => {
     const title = threadManager.extractTitleFromThread(thread);
     expect(title).toBe('AWS Access Key Leaked');
   });
+
+  it('should extract the exact hunk matching targetLine when file has multiple hunks', () => {
+    const threadManager = new ThreadManager();
+
+    const file: ReviewableFile = {
+      filename: 'src/multi.ts',
+      additions: 2,
+      deletions: 2,
+      changes: 4,
+      patch: [
+        '@@ -1,2 +1,2 @@',
+        ' const a = 1;',
+        '-const oldFirst = true;',
+        '+const newFirst = true;',
+        '@@ -50,3 +50,3 @@',
+        ' function verify() {',
+        '-  return token === "hardcoded";',
+        '+  return token === process.env.SECRET;',
+        ' }'
+      ].join('\n')
+    };
+
+    const diff = threadManager.extractResolvingDiffForFile(file, 51);
+    expect(diff).toBeDefined();
+    expect(diff).toContain('-  return token === "hardcoded";');
+    expect(diff).toContain('+  return token === process.env.SECRET;');
+    expect(diff).not.toContain('oldFirst');
+  });
+
+  it('should include developer discussion preservation note when resolving a thread with discussion', async () => {
+    const threadManager = new ThreadManager();
+    const mockGraphql = vi.fn().mockResolvedValue({});
+    const mockOctokit = { graphql: mockGraphql } as any;
+
+    const thread: ReviewThread = {
+      id: 'THREAD_DISC',
+      isResolved: false,
+      isOutdated: false,
+      path: 'src/auth.ts',
+      findingId: 'find-disc',
+      isBotThread: true,
+      hasDeveloperDiscussion: true,
+      comments: [
+        {
+          id: 'C_1',
+          body: '<!-- ai-pr-finding-id: find-disc -->\n⚠️ **WARNING** [BUG]: **Null Check**',
+          createdAt: '2026-11-26T00:00:00Z'
+        }
+      ]
+    };
+
+    await threadManager.resolveThread(mockOctokit, 'owner', 'repo', 10, thread, 'abc1234', '- x\n+ y');
+    expect(mockGraphql.mock.calls[0][1].body).toContain('Existing developer discussion in this thread has been preserved.');
+  });
+
+  it('should reconstruct ResolvedIssueSummary from an already-resolved bot thread', () => {
+    const threadManager = new ThreadManager();
+    const thread: ReviewThread = {
+      id: 'T_PREV',
+      isResolved: true,
+      isOutdated: true,
+      path: 'src/db.ts',
+      findingId: 'fp-prev-1',
+      isBotThread: true,
+      hasDeveloperDiscussion: false,
+      comments: [
+        {
+          id: 'C_1',
+          body: '<!-- ai-pr-finding-id: fp-prev-1 -->\n🚨 **CRITICAL** [SECURITY]: **SQL Injection**',
+          createdAt: '2026-11-26T00:00:00Z'
+        },
+        {
+          id: 'C_2',
+          body: '✅ **Issue Resolved**: The identified issue has been addressed in commit `deadbeef`.',
+          createdAt: '2026-11-26T01:00:00Z'
+        }
+      ]
+    };
+
+    const summary = threadManager.extractResolvedSummaryFromThread(thread);
+    expect(summary).toEqual({
+      findingId: 'fp-prev-1',
+      path: 'src/db.ts',
+      title: 'SQL Injection',
+      resolvedInCommit: 'deadbeef',
+      threadId: 'T_PREV'
+    });
+  });
 });

@@ -662,6 +662,56 @@ describe('ReviewPublisher (Idempotency & Targeted 422 Fallback)', () => {
       expect(result.published).toBe(true);
       expect(result.commentsCount).toBe(1);
     });
+
+    it('should skip duplicate regression inline comments when an open thread already exists in activeOpenFindingIds', async () => {
+      const publisher = new ReviewPublisher();
+      const mockCreateReview = vi.fn().mockResolvedValue({ data: { id: 501 } });
+      const mockOctokit: any = {
+        rest: {
+          pulls: {
+            createReview: mockCreateReview,
+            listReviews: vi.fn().mockResolvedValue({ data: [] })
+          }
+        }
+      };
+
+      const regressionResult: any = {
+        validInlineFindings: [
+          {
+            fingerprint: 'fp-reg-open',
+            path: 'src/app.ts',
+            line: 12,
+            severity: 'CRITICAL',
+            category: 'SECURITY',
+            title: 'Leaked Key',
+            message: 'Still present',
+            source: 'RULE',
+            isRegression: true,
+            previousThreadId: 'THREAD_OLD'
+          }
+        ],
+        outOfBoundsFindings: [],
+        summary: 'Regression still open.'
+      };
+
+      const publishResult = await publisher.publishReview(
+        mockOctokit,
+        'org',
+        'repo',
+        1,
+        'sha-next',
+        regressionResult,
+        {
+          activeOpenFindingIds: new Set(['fp-reg-open']),
+          useLightweightReviewBody: true
+        }
+      );
+
+      expect(publishResult.commentsCount).toBe(0);
+      expect(mockCreateReview).toHaveBeenCalledTimes(1);
+      expect(mockCreateReview.mock.calls[0][0].comments).toHaveLength(0);
+      expect(mockCreateReview.mock.calls[0][0].body).not.toContain('Actionable Findings Summary');
+    });
   });
 });
 
